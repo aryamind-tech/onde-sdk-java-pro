@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+                             https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!--
+      Proprietary commercial SDK extensions. NOT for Maven Central.
+      Bundled with commercial Onde licenses. See LICENSE.
+
+      Status: placeholder / post-MVP. The 07.06 split seeded this
+      repository with the pre-split SDK's production-grade content
+      (causal context, reorder buffer, lifecycle, producer, aggregation
+      runtime). The features named on the prompt's pro list — retry
+      policies, schema registry, observability, connection pool, health
+      endpoints — are deferred to post-MVP when a paying customer drives
+      the requirement.
+    -->
+
+    <groupId>io.onde</groupId>
+    <artifactId>onde-sdk-java-pro</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <packaging>jar</packaging>
+
+    <name>Onde SDK for Java — Pro</name>
+    <description>
+        Proprietary commercial extensions to the Apache 2.0
+        onde-sdk-java-core: production producer (dedup-aware fluent
+        builder), causal context propagation across virtual threads,
+        consumer-side reorder buffering with lifecycle awareness,
+        producer lifecycle integration, aggregation producer runtime
+        with RocksDB-backed partial-state store. Distributed under
+        proprietary commercial license — see LICENSE.
+
+        Status: placeholder / post-MVP.
+    </description>
+    <url>https://onde.io</url>
+    <inceptionYear>2026</inceptionYear>
+
+    <licenses>
+        <license>
+            <name>Aryamind Proprietary Commercial License</name>
+            <url>https://onde.io/licenses/commercial</url>
+            <distribution>manual</distribution>
+            <comments>Not for redistribution. See LICENSE for full terms.</comments>
+        </license>
+    </licenses>
+
+    <organization>
+        <name>Aryamind SARL</name>
+        <url>https://onde.io</url>
+    </organization>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+
+        <java.version>21</java.version>
+        <maven.compiler.release>21</maven.compiler.release>
+
+        <onde-sdk-core.version>0.1.0-SNAPSHOT</onde-sdk-core.version>
+        <onde-protocol.version>0.1.0-SNAPSHOT</onde-protocol.version>
+        <onde-store-server.version>0.1.0-SNAPSHOT</onde-store-server.version>
+        <onde-verify.version>0.1.0-SNAPSHOT</onde-verify.version>
+        <caffeine.version>3.1.8</caffeine.version>
+        <rocksdbjni.version>8.11.4</rocksdbjni.version>
+        <junit.version>5.11.3</junit.version>
+        <assertj.version>3.26.3</assertj.version>
+
+        <maven-compiler-plugin.version>3.13.0</maven-compiler-plugin.version>
+        <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
+    </properties>
+
+    <dependencies>
+        <!--
+          Pro extends core. Every public API surface in this module
+          assumes core's annotations and core's CompoundEvent decode
+          types are available; the dependency makes the relationship
+          explicit so a future packaging change (e.g. shading) preserves
+          the layering.
+        -->
+        <dependency>
+            <groupId>io.onde</groupId>
+            <artifactId>onde-sdk-java-core</artifactId>
+            <version>${onde-sdk-core.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>io.onde</groupId>
+            <artifactId>onde-protocol</artifactId>
+            <version>${onde-protocol.version}</version>
+        </dependency>
+
+        <!--
+          Carry-over license-boundary item from D20: pro depends on
+          io.onde.store.producer.ProducerContext (BUSL onde-store) at
+          compile because EventProducer wraps it. Pro and onde-store
+          are both proprietary, so this dependency is internally
+          consistent — unlike the prior arrangement where the Apache
+          2.0 onde-sdk-java pulled the BUSL store-server.
+        -->
+        <dependency>
+            <groupId>io.onde</groupId>
+            <artifactId>store-server</artifactId>
+            <version>${onde-store-server.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+            <version>${caffeine.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.rocksdb</groupId>
+            <artifactId>rocksdbjni</artifactId>
+            <version>${rocksdbjni.version}</version>
+        </dependency>
+
+        <!-- Test scope -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <version>${assertj.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.onde</groupId>
+            <artifactId>onde-verify</artifactId>
+            <version>${onde-verify.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>${maven-compiler-plugin.version}</version>
+                <configuration>
+                    <release>${maven.compiler.release}</release>
+                    <encoding>${project.build.sourceEncoding}</encoding>
+                    <parameters>true</parameters>
+                    <showWarnings>true</showWarnings>
+                    <!--
+                      ScopedValue + StructuredTaskScope are preview APIs
+                      in Java 21. CausalContext relies on ScopedValue;
+                      the surefire argLine below mirrors the flag at test
+                      time.
+                    -->
+                    <compilerArgs>
+                        <arg>--enable-preview</arg>
+                    </compilerArgs>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>${maven-surefire-plugin.version}</version>
+                <configuration>
+                    <argLine>--enable-preview</argLine>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>
