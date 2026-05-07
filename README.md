@@ -38,6 +38,22 @@ are implemented today**. Each is filled in post-MVP when a paying customer drive
 - Connection pool management for Onde Store gRPC clients
 - Health check endpoints
 
+## Layering with onde-sdk-java-core
+
+Pro **composes with** the public `io.onde.sdk.EventSigner` (Apache 2.0, in
+`onde-sdk-java-core` — moved out of BUSL by prompt 07.06.2 on 2026-05-08); it does not duplicate
+the signing primitive. When the post-MVP advanced signers land in this repo, the layering is:
+
+- `io.onde.sdk.EventSigner` (core) — single-shot ECDSA-P256 signature over a preimage.
+- `io.onde.sdk.pro.*` (here) — operational sophistication: batching producers with backpressure,
+  retry-aware signing clients, identity rotation across producer-key transfers, hardware key
+  integration (PKCS#11, KMS, HSM), schema-registry-aware signing wrappers.
+
+A pro signer that needs different cryptographic semantics (e.g. RFC 6979 deterministic ECDSA, or
+a Schnorr variant) is the only legitimate reason to introduce a parallel signing implementation.
+Even then, the canonical preimage definition stays in `onde-protocol` (`HashComputer.preimage`);
+only the signature algorithm differs.
+
 ## Build
 
 ```
