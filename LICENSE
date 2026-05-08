@@ -1,56 +1,66 @@
-Onde SDK for Java — Pro
-
-Proprietary Commercial License (placeholder, prompt 09.03)
-==========================================================
+ARYAMIND COMMERCIAL SOFTWARE LICENSE
 
 Copyright (c) 2026 Aryamind SARL. All rights reserved.
 
-This software and the accompanying source code (the "Software") are the
-confidential and proprietary information of Aryamind SARL ("Aryamind").
-The Software is licensed, not sold, and remains the exclusive property
-of Aryamind.
+This software and associated documentation files (the "Software") are
+the proprietary and confidential property of Aryamind SARL.
 
-PERMITTED USE
--------------
-The Software is made available only to parties with a current,
-non-expired commercial subscription or evaluation agreement with
-Aryamind. Use, reproduction, modification, internal distribution, or
-deployment of the Software is permitted solely as expressly authorised
-by such agreement and only by employees, contractors, and agents of the
-licensee acting on the licensee's behalf.
+GRANT OF LICENSE
 
-PROHIBITED USE
---------------
-Without a current commercial agreement with Aryamind, the licensee may
-NOT:
+Subject to the terms of a separate signed commercial license agreement
+between Aryamind SARL and Licensee, Licensee is granted a limited,
+non-exclusive, non-transferable license to use the Software solely
+for Licensee's internal business purposes.
 
-  (a) use, copy, modify, publish, sublicense, or distribute the
-      Software, in source or binary form, in whole or in part;
-  (b) host, serve, or otherwise make the Software (or any service
-      whose backend includes the Software) available to third parties;
-  (c) remove or alter any copyright, trademark, or attribution notices
-      embedded in the Software;
-  (d) decompile, reverse-engineer, or attempt to derive the source
-      form of any compiled artefact distributed by Aryamind, except to
-      the extent such restriction is unenforceable under applicable
-      law;
-  (e) republish the Software to a public package registry, public Git
-      forge, or any other public distribution channel.
+RESTRICTIONS
 
-NO WARRANTY
------------
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT.
-IN NO EVENT SHALL ARYAMIND BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE,
-ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
-OTHER DEALINGS IN THE SOFTWARE.
+Without a signed commercial license agreement with Aryamind SARL,
+Licensee may NOT:
+
+  - Use the Software for any commercial or production purpose
+  - Copy, modify, or create derivative works of the Software
+  - Distribute, sublicense, lease, rent, or transfer the Software to
+    any third party
+  - Reverse engineer, decompile, or disassemble the Software except
+    as expressly permitted by applicable law
+  - Remove or alter any proprietary notices, labels, or marks on the
+    Software
+  - Use the Software to provide a hosted or managed service that
+    competes with Aryamind SARL's commercial offerings
+  - Use the Software in any manner not expressly authorized by this
+    License or a separate signed agreement
+
+EVALUATION USE
+
+Aryamind SARL may grant time-limited evaluation licenses for the
+purpose of pilot programs and pre-purchase technical evaluation.
+Evaluation use is governed by a separate evaluation agreement and
+this license.
+
+DISCLAIMER OF WARRANTY
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND
+NONINFRINGEMENT.
+
+LIMITATION OF LIABILITY
+
+IN NO EVENT SHALL ARYAMIND SARL BE LIABLE FOR ANY CLAIM, DAMAGES,
+OR OTHER LIABILITY ARISING FROM, OUT OF, OR IN CONNECTION WITH
+THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 CONTACT
--------
-Commercial licensing: licensing@onde.io
 
-Placeholder note (prompt 09.03): the canonical commercial-license terms
-will replace this file when prompt 09.03 lands. Until then, this text
-is binding for any party that obtains a copy of the Software.
+For commercial licensing inquiries: licensing@aryamind.ma
+For technical support: support@aryamind.ma
+
+This License is governed by the laws of the Kingdom of Morocco.
+
+PRE-LAUNCH NOTICE
+
+This license template has not yet been reviewed by Moroccan legal
+counsel as of 2026-05-08. Review and adjustment by a qualified
+attorney is required before signing any customer agreement that
+incorporates this text by reference. See `findings.md` 09.03 entry
+in the onde meta-repo.
