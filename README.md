@@ -23,8 +23,46 @@ lived in `onde-sdk-java`:
   `ProducerContext`, T33 + prompt 03.01)
 - `io.onde.sdk.pro.aggregation` — `AggregationProducerProcessor` and friends (T11/T12 aggregation
   runtime, RocksDB-backed partial-state store)
+- `io.onde.sdk.pro.runtime` — `OndeRuntime` + `ProducerInvoker` + `OndeMetrics` +
+  `OndeAnnotationRegistrar` (D47, prompt 09.11). The annotation runtime that interprets
+  `@OndeProducer` and wires `@OndeConsumer` methods into `ConsumerDispatcher`. Distinct
+  from `AggregationProducerProcessor` — single-event-per-call vs join semantics.
+- `io.onde.sdk.pro.persistence.internal` — `EmbeddedChainHeadStore` and
+  `EmbeddedConsumerCheckpointer` (D47.3). RocksDB-backed implementations of the Apache 2.0
+  interfaces in `onde-sdk-java-core`, for SDK-only deployments without Onde Store.
 
-**Test count:** 27 tests across 5 files (all carried over from the pre-split SDK).
+**Test count:** 96 tests (was 65 pre-09.11; +31 across persistence, runtime, scanner, and
+the byte-identity test that proves the runtime is a thin wrapper over `HashComputer`).
+
+## Annotation runtime quick start (D47, prompt 09.11)
+
+```java
+// 1. Build the runtime once, sharing it across the application.
+OndeRuntime runtime = OndeRuntime.builder()
+    .chainHeadStore(new EmbeddedChainHeadStore(dataDir.resolve("head")))
+    .consumerCheckpointer(new EmbeddedConsumerCheckpointer(dataDir.resolve("cp")))
+    .signer(new EventSigner(keyPair.getPrivate()))
+    .producerKeyFingerprint(KeyFingerprint.fingerprint(keyPair.getPublic()))
+    .clock(new HybridLogicalClock())
+    .sink(event -> myStore.append(event))      // pluggable persistence
+    .build();
+
+// 2. Register annotated beans (in plain Java, or via Spring @Configuration).
+OndeAnnotationRegistrar registrar = new OndeAnnotationRegistrar(runtime);
+registrar.register(new PaymentProducer());
+registrar.register(new OrderConsumer());
+
+// 3. Producers invoke explicitly (v0.1.0); consumers receive via dispatcher.
+runtime.invokeProducer("payments", 0, schemaHash, payloadBytes);
+ConsumerDispatcher d = registrar.dispatcherFor("OrderConsumer.onOrder");
+d.onEvent(receivedEvent);
+```
+
+For Spring Boot apps, add a `@Configuration` that exposes the `OndeRuntime` and
+`OndeAnnotationRegistrar` beans and have the registrar walk
+`ApplicationContext.getBeansOfType(Object.class)`. The full multi-module
+`onde-sdk-java-pro-spring-boot-starter` (D47.4) is deferred to post-v0.1.0; for now the
+helper above keeps the v0.1.0 surface free of Spring transitive dependencies.
 
 ## What's deferred to post-MVP
 
