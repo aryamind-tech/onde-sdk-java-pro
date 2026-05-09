@@ -16,12 +16,12 @@ import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
 import io.onde.protocol.lifecycle.LifecycleProducerId;
 import io.onde.protocol.lifecycle.proto.LifecycleEvent;
-import io.onde.sdk.pro.consumer.ReorderBuffer;
-import io.onde.sdk.pro.consumer.ReorderBuffer.DecommissionedDependency;
-import io.onde.sdk.pro.consumer.ReorderBuffer.DeliveryDecision;
-import io.onde.sdk.pro.consumer.ReorderBuffer.ProducerStatus;
-import io.onde.sdk.pro.consumer.ReorderBuffer.TimedOutEvent;
-import io.onde.sdk.pro.consumer.ReorderBuffer.TimeoutAction;
+import io.onde.sdk.pro.consumer.CaffeineReorderBuffer;
+import io.onde.sdk.pro.consumer.CaffeineReorderBuffer.DecommissionedDependency;
+import io.onde.sdk.pro.consumer.CaffeineReorderBuffer.DeliveryDecision;
+import io.onde.sdk.pro.consumer.CaffeineReorderBuffer.ProducerStatus;
+import io.onde.sdk.pro.consumer.CaffeineReorderBuffer.TimedOutEvent;
+import io.onde.sdk.pro.consumer.CaffeineReorderBuffer.TimeoutAction;
 import io.onde.sdk.pro.producer.EventProducer;
 import io.onde.store.crypto.KeyManager;
 import io.onde.store.producer.ProducerContext;
@@ -55,7 +55,7 @@ import org.junit.jupiter.api.io.TempDir;
  * </ol>
  *
  * <p>Tests pair the {@link EventProducer#lifecycle()} API (which writes events to the {@code
- * lifecycle/{producerId}} chain) with the {@link ReorderBuffer} lifecycle hooks. In production the
+ * lifecycle/{producerId}} chain) with the {@link CaffeineReorderBuffer} lifecycle hooks. In production the
  * framework will subscribe to lifecycle chains and feed events into the buffer's notify methods
  * automatically; here the tests do that bridging by hand to keep the assertion path tight.
  */
@@ -104,8 +104,8 @@ class LifecycleAcceptanceTest {
     void suspendPausesTtl() throws Exception {
         TestTicker ticker = new TestTicker();
         AtomicReference<TimedOutEvent> timedOut = new AtomicReference<>();
-        ReorderBuffer buffer =
-                ReorderBuffer.builder()
+        CaffeineReorderBuffer buffer =
+                CaffeineReorderBuffer.builder()
                         .ttl(Duration.ofMillis(500))
                         .timeoutAction(TimeoutAction.SKIP_TO_AUDIT)
                         .ticker(ticker)
@@ -151,8 +151,8 @@ class LifecycleAcceptanceTest {
     void resumeRestartsTtl() throws Exception {
         TestTicker ticker = new TestTicker();
         AtomicReference<TimedOutEvent> timedOut = new AtomicReference<>();
-        ReorderBuffer buffer =
-                ReorderBuffer.builder()
+        CaffeineReorderBuffer buffer =
+                CaffeineReorderBuffer.builder()
                         .ttl(Duration.ofMillis(500))
                         .timeoutAction(TimeoutAction.SKIP_TO_AUDIT)
                         .ticker(ticker)
@@ -199,8 +199,8 @@ class LifecycleAcceptanceTest {
     void decommissionFailsFast() throws Exception {
         TestTicker ticker = new TestTicker();
         List<DecommissionedDependency> failed = new ArrayList<>();
-        ReorderBuffer buffer =
-                ReorderBuffer.builder()
+        CaffeineReorderBuffer buffer =
+                CaffeineReorderBuffer.builder()
                         .ttl(Duration.ofMinutes(5))
                         .timeoutAction(TimeoutAction.FAIL_FAST)
                         .ticker(ticker)

@@ -16,9 +16,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.github.benmanes.caffeine.cache.Ticker;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
-import io.onde.sdk.pro.consumer.ReorderBuffer.DeliveryDecision;
-import io.onde.sdk.pro.consumer.ReorderBuffer.TimedOutEvent;
-import io.onde.sdk.pro.consumer.ReorderBuffer.TimeoutAction;
+import io.onde.sdk.pro.consumer.CaffeineReorderBuffer.DeliveryDecision;
+import io.onde.sdk.pro.consumer.CaffeineReorderBuffer.TimedOutEvent;
+import io.onde.sdk.pro.consumer.CaffeineReorderBuffer.TimeoutAction;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
@@ -27,7 +27,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * Acceptance tests for prompt 03.02 — {@link ReorderBuffer}. Drives the five scenarios from the
+ * Acceptance tests for prompt 03.02 — {@link CaffeineReorderBuffer}. Drives the five scenarios from the
  * prompt:
  *
  * <ol>
@@ -42,7 +42,7 @@ import org.junit.jupiter.api.Test;
  * so the tests run with no producer / chain wiring — the unit under test is the buffer's ordering
  * and TTL logic, not event genesis.
  */
-class ReorderBufferTest {
+class CaffeineReorderBufferTest {
 
     // -------------------------------------------------------------------------
     // (1) In-order delivery — nothing buffered
@@ -51,7 +51,7 @@ class ReorderBufferTest {
     @Test
     @DisplayName("in-order delivery — events with satisfied predecessors deliver immediately")
     void inOrderDelivery() {
-        ReorderBuffer buffer = ReorderBuffer.builder().build();
+        CaffeineReorderBuffer buffer = CaffeineReorderBuffer.builder().build();
 
         OndeEvent a = event("a", List.of());
         OndeEvent b = event("b", List.of(a.hash()));
@@ -75,7 +75,7 @@ class ReorderBufferTest {
     @Test
     @DisplayName("out-of-order — B arrives first, B buffered, A arrives, B released")
     void outOfOrderSingleDep() {
-        ReorderBuffer buffer = ReorderBuffer.builder().build();
+        CaffeineReorderBuffer buffer = CaffeineReorderBuffer.builder().build();
 
         OndeEvent a = event("a", List.of());
         OndeEvent b = event("b", List.of(a.hash()));
@@ -106,7 +106,7 @@ class ReorderBufferTest {
     @Test
     @DisplayName("multi-dep — partial satisfaction keeps the event buffered until the last dep")
     void multiDependencyPartialSatisfaction() {
-        ReorderBuffer buffer = ReorderBuffer.builder().build();
+        CaffeineReorderBuffer buffer = CaffeineReorderBuffer.builder().build();
 
         OndeEvent a = event("a", List.of());
         OndeEvent b = event("b", List.of());
@@ -138,8 +138,8 @@ class ReorderBufferTest {
         TestTicker ticker = new TestTicker();
         AtomicReference<CausalTimeoutException> captured = new AtomicReference<>();
 
-        ReorderBuffer buffer =
-                ReorderBuffer.builder()
+        CaffeineReorderBuffer buffer =
+                CaffeineReorderBuffer.builder()
                         .ttl(Duration.ofSeconds(30))
                         .timeoutAction(TimeoutAction.FAIL_FAST)
                         .ticker(ticker)
@@ -177,8 +177,8 @@ class ReorderBufferTest {
         TestTicker ticker = new TestTicker();
         AtomicReference<TimedOutEvent> captured = new AtomicReference<>();
 
-        ReorderBuffer buffer =
-                ReorderBuffer.builder()
+        CaffeineReorderBuffer buffer =
+                CaffeineReorderBuffer.builder()
                         .ttl(Duration.ofMillis(500))
                         .timeoutAction(TimeoutAction.SKIP_TO_AUDIT)
                         .ticker(ticker)
@@ -212,11 +212,11 @@ class ReorderBufferTest {
             "consume() returns DroppedDecommissioned when a predecessor producer is already"
                     + " decommissioned (audit fix 1.2 / 3.4 / 6.1)")
     void consumeReturnsDroppedDecommissionedOnDecommissionedProducer() {
-        java.util.List<ReorderBuffer.DecommissionedDependency> drained =
+        java.util.List<CaffeineReorderBuffer.DecommissionedDependency> drained =
                 new java.util.ArrayList<>();
-        ReorderBuffer buffer =
-                ReorderBuffer.builder()
-                        .timeoutAction(ReorderBuffer.TimeoutAction.SKIP_TO_AUDIT)
+        CaffeineReorderBuffer buffer =
+                CaffeineReorderBuffer.builder()
+                        .timeoutAction(CaffeineReorderBuffer.TimeoutAction.SKIP_TO_AUDIT)
                         .decommissionedSink(drained::add)
                         .build();
 
@@ -234,9 +234,9 @@ class ReorderBufferTest {
                 .as(
                         "audit fix: consume() must return DroppedDecommissioned when predecessor's"
                                 + " producer is already decommissioned — NOT a misleading Buffered")
-                .isInstanceOf(ReorderBuffer.DeliveryDecision.DroppedDecommissioned.class);
-        ReorderBuffer.DeliveryDecision.DroppedDecommissioned dropped =
-                (ReorderBuffer.DeliveryDecision.DroppedDecommissioned) decision;
+                .isInstanceOf(CaffeineReorderBuffer.DeliveryDecision.DroppedDecommissioned.class);
+        CaffeineReorderBuffer.DeliveryDecision.DroppedDecommissioned dropped =
+                (CaffeineReorderBuffer.DeliveryDecision.DroppedDecommissioned) decision;
         assertThat(dropped.event()).isEqualTo(waiter);
         assertThat(dropped.producerId()).isEqualTo(producerId);
 
@@ -255,11 +255,11 @@ class ReorderBufferTest {
     @DisplayName("paused map respects maxPausedEntries — overflow surfaces via decommissionedSink")
     void pausedMapRespectsMaxEntries() {
         int cap = 3;
-        java.util.List<ReorderBuffer.DecommissionedDependency> drained =
+        java.util.List<CaffeineReorderBuffer.DecommissionedDependency> drained =
                 new java.util.ArrayList<>();
-        ReorderBuffer buffer =
-                ReorderBuffer.builder()
-                        .timeoutAction(ReorderBuffer.TimeoutAction.SKIP_TO_AUDIT)
+        CaffeineReorderBuffer buffer =
+                CaffeineReorderBuffer.builder()
+                        .timeoutAction(CaffeineReorderBuffer.TimeoutAction.SKIP_TO_AUDIT)
                         .maxPausedEntries(cap)
                         .decommissionedSink(drained::add)
                         .build();
@@ -274,7 +274,7 @@ class ReorderBufferTest {
             OndeEvent waiter = event("wait-" + i, List.of(dep.hash()));
             DeliveryDecision decision =
                     buffer.consume(waiter, java.util.Map.of(dep.hash(), producerId));
-            assertThat(decision).isInstanceOf(ReorderBuffer.DeliveryDecision.Buffered.class);
+            assertThat(decision).isInstanceOf(CaffeineReorderBuffer.DeliveryDecision.Buffered.class);
         }
         assertThat(buffer.size())
                 .as("first " + cap + " entries must be parked in the paused map")
@@ -287,7 +287,7 @@ class ReorderBufferTest {
         OndeEvent waiterOverflow = event("wait-overflow", List.of(depOverflow.hash()));
         DeliveryDecision overflowDecision =
                 buffer.consume(waiterOverflow, java.util.Map.of(depOverflow.hash(), producerId));
-        assertThat(overflowDecision).isInstanceOf(ReorderBuffer.DeliveryDecision.Buffered.class);
+        assertThat(overflowDecision).isInstanceOf(CaffeineReorderBuffer.DeliveryDecision.Buffered.class);
 
         assertThat(drained)
                 .as("overflow must surface via decommissionedSink with the paused-overflow flag")
@@ -316,10 +316,10 @@ class ReorderBufferTest {
             TestTicker ticker = new TestTicker();
             java.util.concurrent.atomic.AtomicReference<TimedOutEvent> timedOut =
                     new java.util.concurrent.atomic.AtomicReference<>();
-            ReorderBuffer buffer =
-                    ReorderBuffer.builder()
+            CaffeineReorderBuffer buffer =
+                    CaffeineReorderBuffer.builder()
                             .ttl(Duration.ofMillis(100))
-                            .timeoutAction(ReorderBuffer.TimeoutAction.SKIP_TO_AUDIT)
+                            .timeoutAction(CaffeineReorderBuffer.TimeoutAction.SKIP_TO_AUDIT)
                             .ticker(ticker)
                             .evictionExecutor(Runnable::run)
                             .auditSink(timedOut::set)
@@ -367,7 +367,7 @@ class ReorderBufferTest {
 
             assertThat(buffer.producerStatus(producerId))
                     .as("trial " + trial + ": producer must be LIVE after notifyResumed completes")
-                    .isEqualTo(ReorderBuffer.ProducerStatus.LIVE);
+                    .isEqualTo(CaffeineReorderBuffer.ProducerStatus.LIVE);
 
             // Critical invariant: if the entry is anywhere, advancing the ticker must time it
             // out. The bug pre-fix would leave the entry stranded in `paused` (TTL frozen),
@@ -391,18 +391,18 @@ class ReorderBufferTest {
     @Test
     @DisplayName("Builder.ttl() rejects zero and negative durations (audit fix 8.1)")
     void builderRejectsZeroOrNegativeTtl() {
-        assertThatThrownBy(() -> ReorderBuffer.builder().ttl(Duration.ZERO))
+        assertThatThrownBy(() -> CaffeineReorderBuffer.builder().ttl(Duration.ZERO))
                 .as("zero TTL must be rejected at builder time, not on first eviction")
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("ttl must be positive");
 
-        assertThatThrownBy(() -> ReorderBuffer.builder().ttl(Duration.ofSeconds(-1)))
+        assertThatThrownBy(() -> CaffeineReorderBuffer.builder().ttl(Duration.ofSeconds(-1)))
                 .as("negative TTL must be rejected at builder time")
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("ttl must be positive");
 
         // Sanity — a positive TTL still works.
-        ReorderBuffer.Builder ok = ReorderBuffer.builder().ttl(Duration.ofMillis(1));
+        CaffeineReorderBuffer.Builder ok = CaffeineReorderBuffer.builder().ttl(Duration.ofMillis(1));
         assertThat(ok).isNotNull();
     }
 
@@ -438,7 +438,7 @@ class ReorderBufferTest {
     /**
      * Caffeine {@link Ticker} backed by an {@link AtomicLong} so tests can advance time
      * deterministically. Caffeine evaluates expirations lazily on the next access — pair {@link
-     * #advance} with {@link ReorderBuffer#cleanUp()} to drive eviction synchronously.
+     * #advance} with {@link CaffeineReorderBuffer#cleanUp()} to drive eviction synchronously.
      */
     private static final class TestTicker implements Ticker {
         private final AtomicLong nanos = new AtomicLong(0L);
