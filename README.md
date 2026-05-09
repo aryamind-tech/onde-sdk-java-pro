@@ -26,7 +26,10 @@ lived in `onde-sdk-java`:
 - `io.onde.sdk.pro.runtime` — `OndeRuntime` + `ProducerInvoker` + `OndeMetrics` +
   `OndeAnnotationRegistrar` (D47, prompt 09.11). The annotation runtime that interprets
   `@OndeProducer` and wires `@OndeConsumer` methods into `ConsumerDispatcher`. Distinct
-  from `AggregationProducerProcessor` — single-event-per-call vs join semantics.
+  from `AggregationProducerProcessor` — single-event-per-call vs join semantics. Spring
+  Boot 3.x apps consume this through the
+  [`onde-sdk-java-pro-spring-boot-starter`](https://github.com/aryamind-tech/onde-sdk-java-pro-spring-boot-starter)
+  sibling repo (D47.4 revised, prompt 09.11.0a).
 - `io.onde.sdk.pro.persistence.internal` — `EmbeddedChainHeadStore` and
   `EmbeddedConsumerCheckpointer` (D47.3). RocksDB-backed implementations of the Apache 2.0
   interfaces in `onde-sdk-java-core`, for SDK-only deployments without Onde Store.
@@ -58,11 +61,47 @@ ConsumerDispatcher d = registrar.dispatcherFor("OrderConsumer.onOrder");
 d.onEvent(receivedEvent);
 ```
 
-For Spring Boot apps, add a `@Configuration` that exposes the `OndeRuntime` and
-`OndeAnnotationRegistrar` beans and have the registrar walk
-`ApplicationContext.getBeansOfType(Object.class)`. The full multi-module
-`onde-sdk-java-pro-spring-boot-starter` (D47.4) is deferred to post-v0.1.0; for now the
-helper above keeps the v0.1.0 surface free of Spring transitive dependencies.
+## Spring Boot integration
+
+For Spring Boot 3.x users, install the
+[`onde-sdk-java-pro-spring-boot-starter`](https://github.com/aryamind-tech/onde-sdk-java-pro-spring-boot-starter)
+sibling repository. It provides full auto-configuration: add the dependency, configure
+properties, annotate your beans — Onde wires itself.
+
+```xml
+<dependency>
+    <groupId>io.onde</groupId>
+    <artifactId>onde-sdk-java-pro-spring-boot-starter</artifactId>
+    <version>0.1.0</version>
+</dependency>
+```
+
+```yaml
+onde:
+  signing:
+    type: software
+    key-path: /var/onde/producer-key.pem
+  store:
+    mode: embedded
+    embedded-data-dir: /var/onde/data
+```
+
+```java
+@Component
+public class PaymentService {
+    @OndeProducer
+    public void processPayment(byte[] requestBytes) { ... }
+}
+```
+
+That's it — `OndeBeanPostProcessor` discovers the annotation and registers the bean
+through the same `OndeAnnotationRegistrar` shown above. See the starter's README for
+the full configuration reference, actuator endpoint, and architecture diagram.
+
+For non-Spring (or non-Spring-Boot) users, integrate via `OndeAnnotationRegistrar`
+directly using the snippet at the top of this section. The starter exists in a separate
+repository so non-Spring consumers of `onde-sdk-java-pro` never see Spring transitively
+on the classpath (D47.4 revised, prompt 09.11.0a).
 
 ## What's deferred to post-MVP
 
