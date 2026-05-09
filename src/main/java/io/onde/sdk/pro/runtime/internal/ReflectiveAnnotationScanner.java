@@ -91,12 +91,45 @@ public final class ReflectiveAnnotationScanner {
         }
 
         if (producer != null) {
+            // D49.7 — read multi-party attributes off the annotation.
+            String[] coSigners = producer.coSigners();
+            String[] thresholdSigners = producer.thresholdSigners();
+            int thresholdRequired = producer.thresholdRequired();
+            if (coSigners.length > 0 && thresholdSigners.length > 0) {
+                throw new IllegalStateException(
+                        "Method "
+                                + m
+                                + " has both @OndeProducer.coSigners and"
+                                + " @OndeProducer.thresholdSigners — these are mutually"
+                                + " exclusive (D49.7).");
+            }
+            java.util.List<String> aliases;
+            if (coSigners.length > 0) {
+                aliases = java.util.List.of(coSigners);
+            } else if (thresholdSigners.length > 0) {
+                aliases = java.util.List.of(thresholdSigners);
+                if (thresholdRequired < 1
+                        || thresholdRequired > 1 + thresholdSigners.length) {
+                    throw new IllegalStateException(
+                            "Method "
+                                    + m
+                                    + " @OndeProducer.thresholdRequired must be in [1, "
+                                    + (1 + thresholdSigners.length)
+                                    + "]; got "
+                                    + thresholdRequired);
+                }
+            } else {
+                aliases = java.util.List.of();
+                thresholdRequired = 0;
+            }
             return new AnnotatedMethod(
                     AnnotatedMethod.Kind.PRODUCER,
                     m,
                     derivedProducerId(m.getDeclaringClass()),
                     null,
-                    null);
+                    null,
+                    aliases,
+                    coSigners.length > 0 ? 0 : thresholdRequired);
         }
         if (aggregation != null) {
             return new AnnotatedMethod(
