@@ -12,7 +12,10 @@ package io.onde.sdk.pro.consumer;
 
 import io.onde.protocol.event.OndeEvent;
 import io.onde.sdk.annotations.Ordering;
+import io.onde.sdk.persistence.ChainHead;
+import io.onde.sdk.persistence.ConsumerCheckpointer;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -45,17 +48,44 @@ public final class ConsumerDispatcher {
     private final Consumer<OndeEvent> handler;
     private final ReorderBuffer buffer;
 
+    /**
+     * D47.2 — optional consumer checkpoint persistence. When non-null, the dispatcher records
+     * checkpoint after each successful handler invocation so consumer position survives restart.
+     * The triple (consumerId, producerId, checkpointer) MUST be all-or-nothing — wired via
+     * {@link #withCheckpointing}.
+     */
+    private final ConsumerCheckpointer checkpointer;
+
+    private final String consumerId;
+    private final String producerId;
+
+    /**
+     * D47.2 — optional error reporter. Invoked when the wrapped handler throws. Phase 7 wires
+     * this to the lifecycle-log emitter so {@code consumer.error} events land on chain.
+     */
+    private final BiConsumer<OndeEvent, Throwable> errorReporter;
+
     private ConsumerDispatcher(
-            Ordering ordering, Consumer<OndeEvent> handler, ReorderBuffer buffer) {
+            Ordering ordering,
+            Consumer<OndeEvent> handler,
+            ReorderBuffer buffer,
+            ConsumerCheckpointer checkpointer,
+            String consumerId,
+            String producerId,
+            BiConsumer<OndeEvent, Throwable> errorReporter) {
         this.ordering = ordering;
         this.handler = handler;
         this.buffer = buffer;
+        this.checkpointer = checkpointer;
+        this.consumerId = consumerId;
+        this.producerId = producerId;
+        this.errorReporter = errorReporter;
     }
 
     /** Build a CHAIN-mode dispatcher — no buffer, direct delivery in arrival order. */
     public static ConsumerDispatcher chain(Consumer<OndeEvent> handler) {
         Objects.requireNonNull(handler, "handler");
-        return new ConsumerDispatcher(Ordering.CHAIN, handler, null);
+        return new ConsumerDispatcher(Ordering.CHAIN, handler, null, null, null, null, null);
     }
 
     /**
@@ -65,7 +95,35 @@ public final class ConsumerDispatcher {
     public static ConsumerDispatcher causal(Consumer<OndeEvent> handler, ReorderBuffer buffer) {
         Objects.requireNonNull(handler, "handler");
         Objects.requireNonNull(buffer, "buffer");
-        return new ConsumerDispatcher(Ordering.CAUSAL, handler, buffer);
+        return new ConsumerDispatcher(
+                Ordering.CAUSAL, handler, buffer, null, null, null, null);
+    }
+
+    /**
+     * D47.2 — return a copy of this dispatcher with consumer-checkpoint persistence wired.
+     * Each successful handler invocation records a checkpoint at the just-delivered event's
+     * position. The {@link ConsumerCheckpointer} is the single-source-of-truth for consumer
+     * resume on restart (D47.3).
+     */
+    public ConsumerDispatcher withCheckpointing(
+            String consumerId, String producerId, ConsumerCheckpointer checkpointer) {
+        Objects.requireNonNull(consumerId, "consumerId");
+        Objects.requireNonNull(producerId, "producerId");
+        Objects.requireNonNull(checkpointer, "checkpointer");
+        return new ConsumerDispatcher(
+                ordering, handler, buffer, checkpointer, consumerId, producerId, errorReporter);
+    }
+
+    /**
+     * D47.2 — return a copy of this dispatcher with an error reporter wired. The reporter is
+     * invoked synchronously when the handler throws on a delivery. Typical wiring emits a
+     * {@code consumer.error} lifecycle event referencing the failing event hash and the
+     * exception message (Phase 7 of prompt 09.11).
+     */
+    public ConsumerDispatcher withErrorReporter(BiConsumer<OndeEvent, Throwable> reporter) {
+        Objects.requireNonNull(reporter, "reporter");
+        return new ConsumerDispatcher(
+                ordering, handler, buffer, checkpointer, consumerId, producerId, reporter);
     }
 
     /** Ordering mode this dispatcher was configured with. */
@@ -81,12 +139,43 @@ public final class ConsumerDispatcher {
     public void onEvent(OndeEvent event) {
         Objects.requireNonNull(event, "event");
         switch (ordering) {
-            case CHAIN -> handler.accept(event);
+            case CHAIN -> deliverGuarded(event);
             case CAUSAL -> deliverCausal(event);
             case AGGREGATION ->
                     throw new IllegalStateException(
                             "AGGREGATION ordering is handled by AggregationProducerProcessor,"
                                     + " not ConsumerDispatcher");
+        }
+    }
+
+    /**
+     * Wrap handler invocation: catch exceptions for the error reporter (D47.2) and record a
+     * checkpoint after success (D47.2 / D47.3). All deliveries flow through this method.
+     */
+    private void deliverGuarded(OndeEvent event) {
+        try {
+            handler.accept(event);
+        } catch (Throwable t) {
+            if (errorReporter != null) {
+                try {
+                    errorReporter.accept(event, t);
+                } catch (Throwable suppressed) {
+                    t.addSuppressed(suppressed);
+                }
+            }
+            if (t instanceof RuntimeException re) {
+                throw re;
+            }
+            if (t instanceof Error err) {
+                throw err;
+            }
+            throw new RuntimeException(t);
+        }
+        if (checkpointer != null) {
+            checkpointer.recordCheckpoint(
+                    consumerId,
+                    producerId,
+                    new ChainHead(event.hash(), 0L, event.hlc()));
         }
     }
 
@@ -101,7 +190,7 @@ public final class ConsumerDispatcher {
         if (buffer instanceof CaffeineReorderBuffer caffeine) {
             CaffeineReorderBuffer.DeliveryDecision decision = caffeine.consume(event);
             if (decision instanceof CaffeineReorderBuffer.DeliveryDecision.DeliverNow ready) {
-                handler.accept(ready.event());
+                deliverGuarded(ready.event());
                 drainAfter(event);
             }
             // Buffered / AlreadyDelivered / DroppedDecommissioned: nothing to deliver yet (or ever).
@@ -114,7 +203,7 @@ public final class ConsumerDispatcher {
 
     private void drainAfter(OndeEvent justDelivered) {
         for (OndeEvent released : buffer.drain(justDelivered.hash().toByteArray())) {
-            handler.accept(released);
+            deliverGuarded(released);
             // Recursively drain — releasing one event may transitively unblock others.
             drainAfter(released);
         }

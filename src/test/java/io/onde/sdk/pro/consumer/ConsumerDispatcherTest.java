@@ -133,11 +133,22 @@ class ConsumerDispatcherTest {
     private static ConsumerDispatcher aggregationViaReflection(
             java.util.function.Consumer<OndeEvent> handler, ReorderBuffer buffer) {
         try {
+            // The 09.11 (D47.2) extension grew the private constructor from 3 args to 7
+            // (checkpointer, consumerId, producerId, errorReporter added as nullable trailing
+            // params). Test passes nulls for the new params to keep the rogue-AGGREGATION
+            // assertion focused on the routing contract, unchanged.
             java.lang.reflect.Constructor<ConsumerDispatcher> ctor =
                     ConsumerDispatcher.class.getDeclaredConstructor(
-                            Ordering.class, java.util.function.Consumer.class, ReorderBuffer.class);
+                            Ordering.class,
+                            java.util.function.Consumer.class,
+                            ReorderBuffer.class,
+                            io.onde.sdk.persistence.ConsumerCheckpointer.class,
+                            String.class,
+                            String.class,
+                            java.util.function.BiConsumer.class);
             ctor.setAccessible(true);
-            return ctor.newInstance(Ordering.AGGREGATION, handler, buffer);
+            return ctor.newInstance(
+                    Ordering.AGGREGATION, handler, buffer, null, null, null, null);
         } catch (ReflectiveOperationException e) {
             throw new RuntimeException(e);
         }
@@ -154,6 +165,131 @@ class ConsumerDispatcherTest {
         ConsumerDispatcher d =
                 ConsumerDispatcher.causal(e -> {}, CaffeineReorderBuffer.builder().build());
         assertThat(d.ordering()).isEqualTo(Ordering.CAUSAL);
+    }
+
+    // ---------- D47.2 extensions: checkpointing + error reporter ----------
+
+    @Test
+    void chainModeRecordsCheckpointAfterEachDelivery() {
+        java.util.Map<String, io.onde.sdk.persistence.ChainHead> recorded = new java.util.HashMap<>();
+        io.onde.sdk.persistence.ConsumerCheckpointer cp =
+                new io.onde.sdk.persistence.ConsumerCheckpointer() {
+                    @Override
+                    public java.util.Optional<io.onde.sdk.persistence.ChainHead> getCheckpoint(
+                            String c, String p) {
+                        return java.util.Optional.ofNullable(recorded.get(c + "/" + p));
+                    }
+
+                    @Override
+                    public void recordCheckpoint(
+                            String c,
+                            String p,
+                            io.onde.sdk.persistence.ChainHead pos) {
+                        recorded.put(c + "/" + p, pos);
+                    }
+                };
+        List<OndeEvent> received = new ArrayList<>();
+        ConsumerDispatcher d =
+                ConsumerDispatcher.chain(received::add).withCheckpointing("c1", "p1", cp);
+
+        OndeEvent a = event(0xA0, List.of());
+        OndeEvent b = event(0xB0, List.of());
+        d.onEvent(a);
+        d.onEvent(b);
+
+        assertThat(received).containsExactly(a, b);
+        assertThat(cp.getCheckpoint("c1", "p1").orElseThrow().hash()).isEqualTo(b.hash());
+    }
+
+    @Test
+    void chainModeErrorReporterInvokedOnHandlerException() {
+        java.util.List<Throwable> reportedErrors = new java.util.ArrayList<>();
+        java.util.List<OndeEvent> reportedEvents = new java.util.ArrayList<>();
+        ConsumerDispatcher d =
+                ConsumerDispatcher.chain(
+                                e -> {
+                                    throw new IllegalStateException("boom");
+                                })
+                        .withErrorReporter(
+                                (event, t) -> {
+                                    reportedEvents.add(event);
+                                    reportedErrors.add(t);
+                                });
+
+        OndeEvent a = event(0xA0, List.of());
+        assertThatThrownBy(() -> d.onEvent(a))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("boom");
+        assertThat(reportedEvents).hasSize(1).containsExactly(a);
+        assertThat(reportedErrors).hasSize(1);
+        assertThat(reportedErrors.get(0)).hasMessageContaining("boom");
+    }
+
+    @Test
+    void chainModeNoCheckpointAfterFailedDelivery() {
+        java.util.Map<String, io.onde.sdk.persistence.ChainHead> recorded = new java.util.HashMap<>();
+        io.onde.sdk.persistence.ConsumerCheckpointer cp =
+                new io.onde.sdk.persistence.ConsumerCheckpointer() {
+                    @Override
+                    public java.util.Optional<io.onde.sdk.persistence.ChainHead> getCheckpoint(
+                            String c, String p) {
+                        return java.util.Optional.ofNullable(recorded.get(c + "/" + p));
+                    }
+
+                    @Override
+                    public void recordCheckpoint(
+                            String c,
+                            String p,
+                            io.onde.sdk.persistence.ChainHead pos) {
+                        recorded.put(c + "/" + p, pos);
+                    }
+                };
+        ConsumerDispatcher d =
+                ConsumerDispatcher.chain(
+                                e -> {
+                                    throw new IllegalStateException("boom");
+                                })
+                        .withCheckpointing("c", "p", cp)
+                        .withErrorReporter((event, t) -> {});
+
+        assertThatThrownBy(() -> d.onEvent(event(0xA0, List.of())))
+                .isInstanceOf(IllegalStateException.class);
+        // Checkpoint NOT advanced because handler threw — D47.2 contract.
+        assertThat(cp.getCheckpoint("c", "p")).isEmpty();
+    }
+
+    @Test
+    void causalModeCheckpointsEachReleasedEventInOrder() {
+        java.util.List<io.onde.sdk.persistence.ChainHead> snapshots = new java.util.ArrayList<>();
+        io.onde.sdk.persistence.ConsumerCheckpointer cp =
+                new io.onde.sdk.persistence.ConsumerCheckpointer() {
+                    @Override
+                    public java.util.Optional<io.onde.sdk.persistence.ChainHead> getCheckpoint(
+                            String c, String p) {
+                        return java.util.Optional.empty();
+                    }
+
+                    @Override
+                    public void recordCheckpoint(
+                            String c,
+                            String p,
+                            io.onde.sdk.persistence.ChainHead pos) {
+                        snapshots.add(pos);
+                    }
+                };
+        List<OndeEvent> received = new ArrayList<>();
+        ConsumerDispatcher d =
+                ConsumerDispatcher.causal(received::add, CaffeineReorderBuffer.builder().build())
+                        .withCheckpointing("c", "p", cp);
+
+        OndeEvent a = event(0xA0, List.of());
+        OndeEvent b = event(0xB0, List.of(a.hash().toByteArray()));
+        d.onEvent(b); // arrives first; buffered
+        d.onEvent(a); // releases a then b
+        assertThat(received).containsExactly(a, b);
+        assertThat(snapshots).hasSize(2);
+        assertThat(snapshots.get(0).hash()).isEqualTo(a.hash());
+        assertThat(snapshots.get(1).hash()).isEqualTo(b.hash());
     }
 
     private static OndeEvent event(int hashByte, List<byte[]> intendedAfter) {
