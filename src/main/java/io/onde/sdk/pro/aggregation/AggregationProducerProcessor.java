@@ -14,10 +14,7 @@ import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
 import io.onde.sdk.pro.producer.EventProducer;
 import java.io.IOException;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -270,27 +267,17 @@ public final class AggregationProducerProcessor implements AutoCloseable {
     }
 
     /**
-     * Derive the output's idempotency token from the input hashes. Sorts hashes by their raw bytes
-     * (unsigned lexicographic) so the token is order-independent — same inputs always produce the
-     * same token regardless of which input arrived first. Unsigned comparison matches how hash
-     * digests are conventionally ordered in cryptographic protocols.
+     * Derive the output's idempotency token from the input hashes. Per D44.3 (prompt 09.08),
+     * delegates to {@link IdempotencyTokenDeriver#derive} as the single source of truth — the
+     * deriver and this processor must produce byte-identical tokens so chain replay reproduces
+     * the same dedup keys.
      */
     static byte[] computeIdempotencyToken(List<EventHash> inputHashes) {
-        List<byte[]> sortedBytes = new ArrayList<>(inputHashes.size());
+        List<byte[]> bytes = new ArrayList<>(inputHashes.size());
         for (EventHash h : inputHashes) {
-            sortedBytes.add(h.toByteArray());
+            bytes.add(h.toByteArray());
         }
-        sortedBytes.sort(Arrays::compareUnsigned);
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            for (byte[] b : sortedBytes) {
-                md.update(b);
-            }
-            return md.digest();
-        } catch (NoSuchAlgorithmException e) {
-            // SHA-256 is mandated by the JDK platform; absence is unrecoverable.
-            throw new IllegalStateException("SHA-256 unavailable on this JVM", e);
-        }
+        return IdempotencyTokenDeriver.derive(bytes);
     }
 
     /** Fluent configuration for {@link AggregationProducerProcessor}. */
