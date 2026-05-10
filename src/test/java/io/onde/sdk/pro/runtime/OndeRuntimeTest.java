@@ -150,6 +150,91 @@ class OndeRuntimeTest {
         assertThat(f.runtime.consumerCheckpointer()).isSameAs(f.checkpointer);
     }
 
+    // ---------- D47.1c / D47.4c (F-16 closure, prompt 09.07.1.1) ----------
+
+    @Test
+    void emitLifecycleSendsSignedEventToSink(@TempDir Path tmp) throws Exception {
+        Fixtures f = Fixtures.fresh(tmp);
+        byte[] schemaHash = repeated((byte) 0xAA);
+        byte[] payload = "lifecycle-payload".getBytes();
+        OndeEvent event = f.runtime.emitLifecycle(schemaHash, payload);
+
+        assertThat(f.sinkEvents).contains(event);
+        assertThat(event.schemaHash()).isEqualTo(schemaHash);
+        assertThat(event.payload()).isEqualTo(payload);
+        // Lifecycle events are detached from the data chain at v0.1.0 — parent is GENESIS.
+        assertThat(event.parentHash()).isEqualTo(EventHash.GENESIS);
+        assertThat(event.producerKeyFingerprint())
+                .isEqualTo(f.runtime.producerKeyFingerprint());
+        assertThat(event.producerSignature()).isNotEmpty();
+    }
+
+    @Test
+    void emitLifecycleRejectsWrongLengthSchemaHash(@TempDir Path tmp) throws Exception {
+        Fixtures f = Fixtures.fresh(tmp);
+        assertThatThrownBy(() -> f.runtime.emitLifecycle(new byte[16], "x".getBytes()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("schemaHash must be 32 bytes");
+    }
+
+    @Test
+    void markProducerRegisteredReturnsTrueOnceThenFalse(@TempDir Path tmp) throws Exception {
+        Fixtures f = Fixtures.fresh(tmp);
+        assertThat(f.runtime.markProducerRegistered("payments")).isTrue();
+        assertThat(f.runtime.markProducerRegistered("payments")).isFalse();
+        assertThat(f.runtime.markProducerRegistered("orders")).isTrue();
+        assertThat(f.runtime.registeredProducerIds()).containsExactlyInAnyOrder("payments", "orders");
+    }
+
+    @Test
+    void shutdownEmitsProducerSuspendedForEachRegisteredId(@TempDir Path tmp) throws Exception {
+        Fixtures f = Fixtures.fresh(tmp);
+        f.runtime.markProducerRegistered("payments");
+        f.runtime.markProducerRegistered("orders");
+        int sizeBeforeShutdown = f.sinkEvents.size();
+
+        f.runtime.shutdown();
+
+        // Two suspend events should have landed on the sink (one per registered id), each
+        // wrapping a ProducerSuspended payload via the LifecycleEvent envelope.
+        java.util.List<OndeEvent> suspendEvents = new java.util.ArrayList<>(f.sinkEvents);
+        suspendEvents = suspendEvents.subList(sizeBeforeShutdown, suspendEvents.size());
+        assertThat(suspendEvents).hasSize(2);
+        byte[] envelopeSchemaHash = f.runtime.lifecycleEnvelopeSchemaHash();
+        for (OndeEvent ev : suspendEvents) {
+            assertThat(ev.schemaHash()).isEqualTo(envelopeSchemaHash);
+            io.onde.protocol.lifecycle.proto.LifecycleEvent envelope =
+                    io.onde.protocol.lifecycle.proto.LifecycleEvent.parseFrom(ev.payload());
+            assertThat(envelope.hasSuspended()).isTrue();
+            assertThat(envelope.getSuspended().getReason()).isEqualTo("SHUTDOWN");
+            assertThat(envelope.getSuspended().getProducerId()).isIn("payments", "orders");
+        }
+    }
+
+    @Test
+    void shutdownIsIdempotent(@TempDir Path tmp) throws Exception {
+        Fixtures f = Fixtures.fresh(tmp);
+        f.runtime.markProducerRegistered("payments");
+        f.runtime.shutdown();
+        int afterFirst = f.sinkEvents.size();
+        f.runtime.shutdown();
+        assertThat(f.sinkEvents.size()).as("second shutdown is a no-op").isEqualTo(afterFirst);
+    }
+
+    @Test
+    void closeDelegatesToShutdown(@TempDir Path tmp) throws Exception {
+        Fixtures f = Fixtures.fresh(tmp);
+        f.runtime.markProducerRegistered("payments");
+        try (OndeRuntime rt = f.runtime) {
+            assertThat(rt.registeredProducerIds()).containsExactly("payments");
+        }
+        // After close(), the suspend event should be on the sink.
+        assertThat(f.sinkEvents.stream()
+                        .anyMatch(e -> Arrays.equals(
+                                e.schemaHash(), f.runtime.lifecycleEnvelopeSchemaHash())))
+                .isTrue();
+    }
+
     // ---------- helpers ----------
 
     private static final class Fixtures {

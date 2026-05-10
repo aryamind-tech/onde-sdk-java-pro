@@ -10,11 +10,13 @@
  */
 package io.onde.sdk.pro.runtime;
 
+import com.google.protobuf.ByteString;
 import io.onde.protocol.chain.HashComputer;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
 import io.onde.protocol.lifecycle.proto.LifecycleEvent;
 import io.onde.protocol.lifecycle.proto.LifecycleEventProto;
+import io.onde.protocol.lifecycle.proto.ProducerSuspended;
 import io.onde.protocol.time.HybridLogicalClock;
 import io.onde.sdk.EventSigner;
 import io.onde.sdk.persistence.ChainHeadStore;
@@ -22,10 +24,13 @@ import io.onde.sdk.persistence.ConsumerCheckpointer;
 import io.onde.sdk.pro.runtime.internal.ProducerInvoker;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Central facade for the annotation runtime (D47, prompt 09.11). Wires together a
@@ -49,15 +54,17 @@ import java.util.Set;
  * <p>Build via {@link #builder} and reuse the same instance across all annotated methods in the
  * application.
  *
- * <h2>Lifecycle event emission (D47.1c, D47.2c — F-16 closure, prompt 09.07.1.1)</h2>
+ * <h2>Lifecycle event emission (D47.1c, D47.2c, D47.4c — F-16 closure, prompt 09.07.1.1)</h2>
  *
  * <p>The runtime exposes {@link #emitLifecycle(byte[], byte[])} for the registrar to fire
  * {@code producer.registered} and {@code consumer.error} lifecycle events through the same
  * configured {@link EventSink} that data events flow through. {@link #markProducerRegistered}
- * records each producer-id seen by the registrar so a follow-on shutdown path (D47.4c, Phase 4
- * of prompt 09.07.1.1) can fan out matching {@code producer.suspended} events.
+ * records each producer-id seen by the registrar so {@link #shutdown()} can fan out a
+ * {@code producer.suspended} event for each on graceful shutdown. The runtime implements
+ * {@link AutoCloseable} so Spring-managed beans (or try-with-resources for non-Spring apps)
+ * trigger shutdown deterministically.
  */
-public final class OndeRuntime {
+public final class OndeRuntime implements AutoCloseable {
 
     private final ChainHeadStore headStore;
     private final ConsumerCheckpointer checkpointer;
@@ -70,21 +77,20 @@ public final class OndeRuntime {
 
     /**
      * D47.1c — set of producer-ids that have been emitted as {@code producer.registered}. Used by
-     * the future {@link #shutdown()} (D47.4c, landing in Phase 4 of prompt 09.07.1.1) to fan
-     * out matching {@code producer.suspended} events. {@link LinkedHashSet} preserves
-     * registration order so shutdown emission is deterministic.
+     * {@link #shutdown()} to fan out matching {@code producer.suspended} events.
+     * {@link LinkedHashSet} preserves registration order so shutdown emission is deterministic.
      */
     private final Set<String> registeredProducerIds =
             Collections.synchronizedSet(new LinkedHashSet<>());
 
+    /** D47.4c — guards {@link #shutdown()} so a second call is a no-op. */
+    private final AtomicBoolean shutDown = new AtomicBoolean(false);
+
     /**
-     * D47.4c (forward declaration) — schema_hash for the {@link LifecycleEvent} envelope,
-     * computed once at construction. The envelope is the canonical wrapper for
-     * {@code ProducerSuspended} (and the other non-D47-introduced lifecycle types) per the
-     * {@code lifecycle_event.proto} oneof contract. Computed eagerly here so the future
-     * shutdown path doesn't pay a per-call descriptor lookup; harmless as a no-op for the
-     * Phase-2 emission paths that use the D47-introduced flat schema-hashes
-     * ({@code PRODUCER_REGISTERED}, {@code CONSUMER_ERROR}).
+     * D47.4c — schema_hash for the {@link LifecycleEvent} envelope, computed once at
+     * construction. The envelope is the canonical wrapper for {@code ProducerSuspended} (and
+     * the other non-D47-introduced lifecycle types) per the {@code lifecycle_event.proto} oneof
+     * contract. Computed eagerly so the shutdown path doesn't pay a per-call descriptor lookup.
      */
     private final byte[] lifecycleEnvelopeSchemaHash;
 
@@ -198,6 +204,60 @@ public final class OndeRuntime {
         synchronized (registeredProducerIds) {
             return Set.copyOf(registeredProducerIds);
         }
+    }
+
+    /**
+     * D47.4c — graceful-shutdown lifecycle participation. Iterates the producer-ids previously
+     * recorded via {@link #markProducerRegistered(String)} and emits a {@code producer.suspended}
+     * event (wrapped in the {@link LifecycleEvent} envelope, schema-hash =
+     * {@link LifecycleEvent} descriptor SHA-256) for each. Idempotent — a second call is a
+     * no-op. Sink failures are surfaced as the FIRST one observed; subsequent emissions are
+     * still attempted so a single broken sink doesn't strand the rest of the shutdown fanout.
+     *
+     * <p>The Spring Boot starter's {@code OndeAnnotationRegistrar}-companion bean wires this
+     * into a {@code @PreDestroy} (or {@code SmartLifecycle.stop()}) method; non-Spring apps
+     * either use try-with-resources or call {@link #shutdown()} explicitly from their own
+     * shutdown hook.
+     */
+    public synchronized void shutdown() throws Exception {
+        if (!shutDown.compareAndSet(false, true)) {
+            return;
+        }
+        Exception firstFailure = null;
+        // Snapshot under the registeredProducerIds monitor; emit outside it so a slow sink
+        // doesn't block markProducerRegistered() running on another thread.
+        List<String> snapshot;
+        synchronized (registeredProducerIds) {
+            snapshot = new ArrayList<>(registeredProducerIds);
+        }
+        for (String producerId : snapshot) {
+            try {
+                ProducerSuspended body =
+                        ProducerSuspended.newBuilder()
+                                .setProducerId(producerId)
+                                .setReason("SHUTDOWN")
+                                .setLastEventHash(ByteString.copyFrom(new byte[EventHash.LENGTH]))
+                                .build();
+                LifecycleEvent envelope =
+                        LifecycleEvent.newBuilder().setSuspended(body).build();
+                emitLifecycle(lifecycleEnvelopeSchemaHash, envelope.toByteArray());
+            } catch (Exception e) {
+                if (firstFailure == null) {
+                    firstFailure = e;
+                } else {
+                    firstFailure.addSuppressed(e);
+                }
+            }
+        }
+        if (firstFailure != null) {
+            throw firstFailure;
+        }
+    }
+
+    /** {@link AutoCloseable} contract — delegates to {@link #shutdown()}. */
+    @Override
+    public void close() throws Exception {
+        shutdown();
     }
 
     public ChainHeadStore chainHeadStore() {
