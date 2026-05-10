@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -40,12 +41,16 @@ import java.util.function.Consumer;
  * // the dispatcher attached to the runtime.
  * }</pre>
  *
- * <h2>Lifecycle event emission (D47.1c — F-16 closure, prompt 09.07.1.1 Phase 2)</h2>
+ * <h2>Lifecycle event emission (D47.1c, D47.2c — F-16 closure, prompt 09.07.1.1)</h2>
  *
  * <p>{@link #register(Object)} emits a {@code producer.registered} lifecycle event the first
  * time it discovers each {@code @OndeProducer} producer-id; subsequent calls for the same
- * producer-id are idempotent. The companion D47.2c wiring (consumer.error emission +
- * dispatcher halt) lands in Phase 3 of the same prompt.
+ * producer-id are idempotent. Each {@code @OndeConsumer} dispatcher is wired with a composed
+ * error reporter that BOTH increments {@link OndeMetrics#recordConsumerError(String)} AND emits
+ * a {@code consumer.error} lifecycle event built from
+ * {@link RuntimeLifecycleCodec#encodeError(String, byte[], String, String, long)}. The
+ * dispatcher's {@code halted} guard (D47.2c) ensures a failed consumer stops accepting events
+ * — see {@link ConsumerDispatcher} for the halt-and-emit contract.
  *
  * <h2>Spring Boot</h2>
  *
@@ -202,12 +207,37 @@ public final class OndeAnnotationRegistrar {
                                             + " @OndeAggregationProducer instead.");
                 };
 
-        // Wire error reporter to record metrics on exception. Phase 3 of prompt 09.07.1.1
-        // additionally composes consumer.error lifecycle event emission into this same
-        // reporter (D47.2c) — landing in the next commit.
-        dispatcher =
-                dispatcher.withErrorReporter(
-                        (event, t) -> runtime.metrics().recordConsumerError(am.consumerId()));
+        // D47.2c (F-16 closure, prompt 09.07.1.1 Phase 3) — composed reporter: metric counter
+        // increment AND consumer.error lifecycle event emission. Failures in either step are
+        // caught so a metric exception never blocks emission and an emission exception never
+        // blocks the metric — the dispatcher's existing addSuppressed semantics handle reporter
+        // exceptions cleanly, AND the dispatcher's halted=true is set after the reporter
+        // returns regardless (so a single bad consumer halts even when the reporter itself
+        // throws).
+        BiConsumer<OndeEvent, Throwable> reporter =
+                (event, t) -> {
+                    Throwable metricFailure = null;
+                    try {
+                        runtime.metrics().recordConsumerError(am.consumerId());
+                    } catch (Throwable mt) {
+                        metricFailure = mt;
+                    }
+                    Throwable emissionFailure = null;
+                    try {
+                        emitConsumerError(am.consumerId(), event, t);
+                    } catch (Throwable et) {
+                        emissionFailure = et;
+                    }
+                    if (metricFailure != null && emissionFailure != null) {
+                        metricFailure.addSuppressed(emissionFailure);
+                        sneakyThrow(metricFailure);
+                    } else if (metricFailure != null) {
+                        sneakyThrow(metricFailure);
+                    } else if (emissionFailure != null) {
+                        sneakyThrow(emissionFailure);
+                    }
+                };
+        dispatcher = dispatcher.withErrorReporter(reporter);
         // Wire checkpointing — consumer position survives restart.
         dispatcher =
                 dispatcher.withCheckpointing(
@@ -220,6 +250,29 @@ public final class OndeAnnotationRegistrar {
                         runtime.consumerCheckpointer());
 
         consumerDispatchers.put(am.consumerId(), dispatcher);
+    }
+
+    /**
+     * D47.2c — build + emit a {@code consumer.error} lifecycle event for the given consumer-id /
+     * failing-event / Throwable triple. The event hash from {@code event.hash()} satisfies the
+     * codec's 32-byte requirement; the exception class is the FQCN of the Throwable; the
+     * exception message is the Throwable's message ("" if {@code null}).
+     */
+    private void emitConsumerError(String consumerId, OndeEvent event, Throwable t)
+            throws Exception {
+        byte[] failingHash = event.hash().toByteArray();
+        String exceptionClass = t.getClass().getName();
+        String exceptionMessage = t.getMessage() == null ? "" : t.getMessage();
+        long failedAtHlc = runtime.clock().now();
+        byte[] payload =
+                RuntimeLifecycleCodec.encodeError(
+                        consumerId, failingHash, exceptionClass, exceptionMessage, failedAtHlc);
+        runtime.emitLifecycle(LifecycleSchemaHashes.CONSUMER_ERROR, payload);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> void sneakyThrow(Throwable t) throws E {
+        throw (E) t;
     }
 
     /** Suppressed-unused import marker for ReorderBuffer (used inside switch via factory call). */

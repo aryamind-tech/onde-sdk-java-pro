@@ -258,6 +258,73 @@ class ConsumerDispatcherTest {
         assertThat(cp.getCheckpoint("c", "p")).isEmpty();
     }
 
+    // ---------- D47.2c (F-16 closure, prompt 09.07.1.1) — halt-and-emit ----------
+
+    @Test
+    void halterAfterFirstErrorBlocksSubsequentDeliveries() {
+        java.util.concurrent.atomic.AtomicInteger invocations =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger reporterCalls =
+                new java.util.concurrent.atomic.AtomicInteger();
+        ConsumerDispatcher d =
+                ConsumerDispatcher.chain(
+                                e -> {
+                                    invocations.incrementAndGet();
+                                    throw new IllegalStateException("first failure");
+                                })
+                        .withErrorReporter((event, t) -> reporterCalls.incrementAndGet());
+
+        // First delivery — handler runs, throws, reporter fires, dispatcher halts.
+        assertThatThrownBy(() -> d.onEvent(event(0xA0, List.of())))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(invocations.get()).isEqualTo(1);
+        assertThat(reporterCalls.get()).isEqualTo(1);
+        assertThat(d.isHalted()).isTrue();
+
+        // Second + third deliveries — halted; handler must NOT run, reporter must NOT fire,
+        // and onEvent must return normally without throwing (no surprise re-throw of the
+        // historical failure).
+        d.onEvent(event(0xB0, List.of()));
+        d.onEvent(event(0xC0, List.of()));
+        assertThat(invocations.get()).as("handler invoked exactly once after halt").isEqualTo(1);
+        assertThat(reporterCalls.get()).as("reporter fired exactly once after halt").isEqualTo(1);
+    }
+
+    @Test
+    void halterDoesNotApplyBeforeFirstError() {
+        // A dispatcher that has not yet seen an error stays unhalted. Sanity test for the
+        // halt-as-default-false invariant.
+        ConsumerDispatcher d = ConsumerDispatcher.chain(e -> {});
+        assertThat(d.isHalted()).isFalse();
+        d.onEvent(event(0xA0, List.of()));
+        assertThat(d.isHalted()).as("successful delivery does NOT halt the dispatcher").isFalse();
+    }
+
+    @Test
+    void haltSurvivesReporterException() {
+        // Reporter itself throws — dispatcher MUST still halt so the next onEvent no-ops.
+        java.util.concurrent.atomic.AtomicInteger invocations =
+                new java.util.concurrent.atomic.AtomicInteger();
+        ConsumerDispatcher d =
+                ConsumerDispatcher.chain(
+                                e -> {
+                                    invocations.incrementAndGet();
+                                    throw new IllegalStateException("handler boom");
+                                })
+                        .withErrorReporter(
+                                (event, t) -> {
+                                    throw new RuntimeException("reporter boom");
+                                });
+
+        assertThatThrownBy(() -> d.onEvent(event(0xA0, List.of())))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("handler boom");
+        assertThat(d.isHalted()).isTrue();
+
+        d.onEvent(event(0xB0, List.of()));
+        assertThat(invocations.get()).as("post-halt onEvent must not invoke handler").isEqualTo(1);
+    }
+
     @Test
     void causalModeCheckpointsEachReleasedEventInOrder() {
         java.util.List<io.onde.sdk.persistence.ChainHead> snapshots = new java.util.ArrayList<>();

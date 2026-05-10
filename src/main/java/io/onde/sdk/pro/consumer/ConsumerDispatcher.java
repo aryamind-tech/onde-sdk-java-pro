@@ -15,6 +15,7 @@ import io.onde.sdk.annotations.Ordering;
 import io.onde.sdk.persistence.ChainHead;
 import io.onde.sdk.persistence.ConsumerCheckpointer;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -60,10 +61,31 @@ public final class ConsumerDispatcher {
     private final String producerId;
 
     /**
-     * D47.2 — optional error reporter. Invoked when the wrapped handler throws. Phase 7 wires
-     * this to the lifecycle-log emitter so {@code consumer.error} events land on chain.
+     * D47.2 — optional error reporter. Invoked when the wrapped handler throws. The registrar
+     * composes a reporter that fires both the {@link io.onde.sdk.pro.runtime.OndeMetrics}
+     * counter increment AND the {@code consumer.error} lifecycle event emission (D47.2c, F-16
+     * closure, prompt 09.07.1.1).
      */
     private final BiConsumer<OndeEvent, Throwable> errorReporter;
+
+    /**
+     * D47.2c (F-16 closure, prompt 09.07.1.1) — halt-and-emit guard. Set to {@code true} the
+     * first time {@link #errorReporter} fires. Once halted the dispatcher returns from
+     * {@link #onEvent(OndeEvent)} immediately without invoking the handler — a failed consumer
+     * is a corrupted state per D47.2, not a recoverable flake; continuing to deliver events
+     * would silently double-count failures and pollute the lifecycle log with redundant
+     * {@code consumer.error} entries for the same root cause. Halt is one-way (not
+     * recoverable) by design.
+     *
+     * <p>Lives on the dispatcher instance so each consumer halts independently — one bad
+     * consumer doesn't take its siblings down with it. The {@link AtomicBoolean} is an
+     * over-the-top safety choice for what is functionally a single-threaded source iterator,
+     * but the dispatcher's class-level thread-safety invariant (single source thread per
+     * dispatcher) is local convention rather than a hard contract: if a future caller fans the
+     * dispatcher across threads, the atomic guard still prevents double-firing the reporter
+     * mid-shutdown.
+     */
+    private final AtomicBoolean halted = new AtomicBoolean(false);
 
     private ConsumerDispatcher(
             Ordering ordering,
@@ -135,9 +157,16 @@ public final class ConsumerDispatcher {
      * Push {@code event} through the dispatcher. CHAIN mode delivers immediately. CAUSAL mode
      * adds the event to the buffer, then drains any events whose predecessors just arrived.
      * AGGREGATION mode is rejected at construction time so this method does not need to handle it.
+     *
+     * <p>D47.2c (F-16 closure) — if the dispatcher has halted (a prior delivery's handler
+     * threw and the error reporter fired), this method returns immediately without dispatching
+     * the event. See {@link #halted} for the halt-and-emit rationale.
      */
     public void onEvent(OndeEvent event) {
         Objects.requireNonNull(event, "event");
+        if (halted.get()) {
+            return;
+        }
         switch (ordering) {
             case CHAIN -> deliverGuarded(event);
             case CAUSAL -> deliverCausal(event);
@@ -151,6 +180,12 @@ public final class ConsumerDispatcher {
     /**
      * Wrap handler invocation: catch exceptions for the error reporter (D47.2) and record a
      * checkpoint after success (D47.2 / D47.3). All deliveries flow through this method.
+     *
+     * <p>D47.2c — handler exceptions trigger the error reporter (which records the metric AND
+     * emits {@code consumer.error} per the registrar's composition) AND set {@link #halted} to
+     * true, so subsequent {@link #onEvent(OndeEvent)} calls no-op. The handler's exception is
+     * still re-thrown to preserve the historical D47.2 semantics that callers driving the
+     * dispatcher synchronously see the failure surface immediately.
      */
     private void deliverGuarded(OndeEvent event) {
         try {
@@ -163,6 +198,10 @@ public final class ConsumerDispatcher {
                     t.addSuppressed(suppressed);
                 }
             }
+            // D47.2c — set halt AFTER reporter so the reporter sees a non-halted dispatcher
+            // (in case a future reporter inspects state via a back-reference). One-way; the
+            // dispatcher is effectively dead from here on.
+            halted.set(true);
             if (t instanceof RuntimeException re) {
                 throw re;
             }
@@ -177,6 +216,11 @@ public final class ConsumerDispatcher {
                     producerId,
                     new ChainHead(event.hash(), 0L, event.hlc()));
         }
+    }
+
+    /** Test-visible — true if the dispatcher has halted after a handler exception. */
+    public boolean isHalted() {
+        return halted.get();
     }
 
     private void deliverCausal(OndeEvent event) {
