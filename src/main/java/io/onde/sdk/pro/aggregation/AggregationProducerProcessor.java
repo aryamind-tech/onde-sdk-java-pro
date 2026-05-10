@@ -64,6 +64,7 @@ public final class AggregationProducerProcessor implements AutoCloseable {
     private final boolean ownsPartialStore;
     private final AggregationHandler handler;
     private final CorrelationKeyExtractor keyExtractor;
+    private final PartialAggregationEmitter partialEmitter;
     private final Object[] stripes;
 
     private AggregationProducerProcessor(Builder b) {
@@ -74,6 +75,11 @@ public final class AggregationProducerProcessor implements AutoCloseable {
         this.ownsPartialStore = b.ownsPartialStore;
         this.handler = b.handler;
         this.keyExtractor = b.keyExtractor;
+        // D44.8 (F-18 closure) — default to noop() so existing call sites that don't wire a
+        // lifecycle emitter keep the pre-09.07.1.3 behaviour. Production wiring passes
+        // DefaultPartialAggregationEmitter over OndeRuntime::emitLifecycle.
+        this.partialEmitter =
+                b.partialEmitter != null ? b.partialEmitter : PartialAggregationEmitter.noop();
         int stripeCount = Math.max(1, Runtime.getRuntime().availableProcessors() * 4);
         this.stripes = new Object[stripeCount];
         for (int i = 0; i < stripeCount; i++) {
@@ -130,12 +136,20 @@ public final class AggregationProducerProcessor implements AutoCloseable {
 
             if (!updated.isComplete(inputs.size())) {
                 partialStore.put(updated);
+                // D44.8 (F-18 closure) — emit AFTER the checkpoint persists. The just-arrived
+                // event's hash is the deterministic receivedHash for both the live path and any
+                // future replay (it's already part of the persisted state).
+                partialEmitter.emitPartial(updated, event.hash());
                 return Optional.empty();
             }
 
             // All inputs collected — durably checkpoint the complete state before invoking the
             // handler so that a crash mid-handler restarts with the full window intact.
             partialStore.put(updated);
+            // D44.8 — emit the final partial that completes the window before the aggregated
+            // output. This matches the "feed N inputs → N emissions" contract in
+            // AggregationPartialEmissionTest.
+            partialEmitter.emitPartial(updated, event.hash());
             return Optional.of(emitOutput(updated));
         }
     }
@@ -177,6 +191,14 @@ public final class AggregationProducerProcessor implements AutoCloseable {
                 // Re-emit through the same path as a freshly-completed window. The producer's
                 // dedup absorbs any duplicate output that was already written before the crash.
                 synchronized (lockFor(state.correlationKey())) {
+                    // D44.9 (F-18 closure) — re-emit the aggregation.partial event with the
+                    // deterministic last folded input hash so the proto payload is byte-identical
+                    // to the original emission. foldedInputHashes() returns lex-sorted hashes
+                    // derived in-memory from the persisted PartialState (no on-disk format change).
+                    List<EventHash> folded = state.foldedInputHashes();
+                    if (!folded.isEmpty()) {
+                        partialEmitter.emitPartial(state, folded.get(folded.size() - 1));
+                    }
                     emitOutput(state);
                 }
                 succeeded++;
@@ -290,6 +312,7 @@ public final class AggregationProducerProcessor implements AutoCloseable {
         private boolean ownsPartialStore;
         private AggregationHandler handler;
         private CorrelationKeyExtractor keyExtractor;
+        private PartialAggregationEmitter partialEmitter;
 
         private Builder() {}
 
@@ -341,6 +364,18 @@ public final class AggregationProducerProcessor implements AutoCloseable {
         /** Extracts the join correlation key from each input event. */
         public Builder correlationKeyExtractor(CorrelationKeyExtractor extractor) {
             this.keyExtractor = Objects.requireNonNull(extractor, "extractor");
+            return this;
+        }
+
+        /**
+         * Lifecycle emitter for {@code aggregation.partial} events (D44.5 / D44.8 / D44.9, F-18
+         * closure). Optional — defaults to {@link PartialAggregationEmitter#noop()} for backward
+         * compat with pre-09.07.1.3 call sites that don't wire a lifecycle chain. Production
+         * deployments pass {@link DefaultPartialAggregationEmitter} backed by {@code
+         * OndeRuntime::emitLifecycle}.
+         */
+        public Builder partialEmitter(PartialAggregationEmitter emitter) {
+            this.partialEmitter = Objects.requireNonNull(emitter, "emitter");
             return this;
         }
 

@@ -10,9 +10,13 @@
  */
 package io.onde.sdk.pro.aggregation;
 
+import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -38,5 +42,27 @@ public record PartialState(String correlationKey, Map<String, OndeEvent> receive
     /** True iff every declared input has supplied an event for this window. */
     public boolean isComplete(int expectedInputs) {
         return received.size() == expectedInputs;
+    }
+
+    /**
+     * Lexicographically-sorted hashes of the events folded into this partial so far (D44.9, F-18
+     * closure). Derived in-memory from {@link #received()} — NOT persisted to disk; the on-disk
+     * format version stays at 1 (D44.5) because the full {@link OndeEvent} per slot is already
+     * encoded and the hashes are reconstructable on decode.
+     *
+     * <p>Used by {@link AggregationProducerProcessor#recover()} to feed a deterministic {@code
+     * received_hash} into the replay-path {@link PartialAggregationEmitter#emitPartial(PartialState,
+     * EventHash) emission} so the re-emission produces a byte-identical {@code AggregationPartial}
+     * payload to the original (D44.9 byte-identity guarantee).
+     */
+    public List<EventHash> foldedInputHashes() {
+        List<EventHash> hashes = new ArrayList<>(received.size());
+        for (OndeEvent e : received.values()) {
+            hashes.add(e.hash());
+        }
+        hashes.sort(
+                Comparator.comparing(
+                        EventHash::toHex, Comparator.nullsFirst(Comparator.naturalOrder())));
+        return List.copyOf(hashes);
     }
 }
