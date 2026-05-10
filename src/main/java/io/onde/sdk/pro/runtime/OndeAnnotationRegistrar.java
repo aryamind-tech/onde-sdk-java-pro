@@ -11,6 +11,8 @@
 package io.onde.sdk.pro.runtime;
 
 import io.onde.protocol.event.OndeEvent;
+import io.onde.protocol.lifecycle.LifecycleSchemaHashes;
+import io.onde.protocol.lifecycle.RuntimeLifecycleCodec;
 import io.onde.sdk.pro.consumer.ConsumerDispatcher;
 import io.onde.sdk.pro.consumer.ReorderBuffer;
 import io.onde.sdk.pro.runtime.internal.ReflectiveAnnotationScanner;
@@ -37,6 +39,13 @@ import java.util.function.Consumer;
  * // produced events flow through runtime.invokeProducer; consumer events flow through
  * // the dispatcher attached to the runtime.
  * }</pre>
+ *
+ * <h2>Lifecycle event emission (D47.1c — F-16 closure, prompt 09.07.1.1 Phase 2)</h2>
+ *
+ * <p>{@link #register(Object)} emits a {@code producer.registered} lifecycle event the first
+ * time it discovers each {@code @OndeProducer} producer-id; subsequent calls for the same
+ * producer-id are idempotent. The companion D47.2c wiring (consumer.error emission +
+ * dispatcher halt) lands in Phase 3 of the same prompt.
  *
  * <h2>Spring Boot</h2>
  *
@@ -93,6 +102,12 @@ public final class OndeAnnotationRegistrar {
                     // directly — rather than dynamic-proxying every annotated method. The
                     // annotation discovery here is currently informational; future versions may
                     // wire dynamic proxies. Counting it for parity with consumer registration.
+                    //
+                    // D47.1c (F-16 closure, prompt 09.07.1.1) — emit a producer.registered
+                    // lifecycle event the first time we see this producer-id. Idempotency is
+                    // delegated to runtime.markProducerRegistered which uses an internal set;
+                    // the boolean return drives the emit-or-skip decision.
+                    emitProducerRegisteredIfFirst(am.producerId());
                     count++;
                 }
                 case CONSUMER -> {
@@ -115,6 +130,38 @@ public final class OndeAnnotationRegistrar {
     /** Snapshot of every registered consumer id. */
     public java.util.Set<String> registeredConsumerIds() {
         return java.util.Set.copyOf(consumerDispatchers.keySet());
+    }
+
+    /**
+     * D47.1c — emit a {@code producer.registered} lifecycle event the FIRST time we see
+     * {@code producerId}; idempotent on subsequent calls. The runtime owns the
+     * registered-set state ({@link OndeRuntime#markProducerRegistered(String)}) so the
+     * shutdown lifecycle participation (D47.4c) can fan out matching {@code producer.suspended}
+     * events without the registrar having to expose its registration history.
+     *
+     * <p>Wraps emission failures in a {@link RuntimeException} so the registrar's contract
+     * (annotation-discovery throws nothing) stays intact for the application code path; the
+     * registrar's caller (typically a Spring BeanPostProcessor) cannot recover from a sink
+     * failure mid-startup anyway.
+     */
+    private void emitProducerRegisteredIfFirst(String producerId) {
+        if (!runtime.markProducerRegistered(producerId)) {
+            return;
+        }
+        try {
+            byte[] payload =
+                    RuntimeLifecycleCodec.encodeRegistered(
+                            producerId,
+                            runtime.producerKeyFingerprint(),
+                            runtime.clock().now(),
+                            Map.of());
+            runtime.emitLifecycle(LifecycleSchemaHashes.PRODUCER_REGISTERED, payload);
+        } catch (RuntimeException re) {
+            throw re;
+        } catch (Exception e) {
+            throw new RuntimeException(
+                    "failed to emit producer.registered for " + producerId, e);
+        }
     }
 
     private void registerConsumer(Object bean, AnnotatedMethod am) {
@@ -155,8 +202,9 @@ public final class OndeAnnotationRegistrar {
                                             + " @OndeAggregationProducer instead.");
                 };
 
-        // Wire error reporter to record metrics on exception. Phase 7 will additionally emit a
-        // consumer.error lifecycle event from this same callback.
+        // Wire error reporter to record metrics on exception. Phase 3 of prompt 09.07.1.1
+        // additionally composes consumer.error lifecycle event emission into this same
+        // reporter (D47.2c) — landing in the next commit.
         dispatcher =
                 dispatcher.withErrorReporter(
                         (event, t) -> runtime.metrics().recordConsumerError(am.consumerId()));

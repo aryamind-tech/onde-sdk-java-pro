@@ -10,13 +10,22 @@
  */
 package io.onde.sdk.pro.runtime;
 
+import io.onde.protocol.chain.HashComputer;
+import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
+import io.onde.protocol.lifecycle.proto.LifecycleEvent;
+import io.onde.protocol.lifecycle.proto.LifecycleEventProto;
 import io.onde.protocol.time.HybridLogicalClock;
 import io.onde.sdk.EventSigner;
 import io.onde.sdk.persistence.ChainHeadStore;
 import io.onde.sdk.persistence.ConsumerCheckpointer;
 import io.onde.sdk.pro.runtime.internal.ProducerInvoker;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Central facade for the annotation runtime (D47, prompt 09.11). Wires together a
@@ -39,6 +48,14 @@ import java.util.Objects;
  *
  * <p>Build via {@link #builder} and reuse the same instance across all annotated methods in the
  * application.
+ *
+ * <h2>Lifecycle event emission (D47.1c, D47.2c — F-16 closure, prompt 09.07.1.1)</h2>
+ *
+ * <p>The runtime exposes {@link #emitLifecycle(byte[], byte[])} for the registrar to fire
+ * {@code producer.registered} and {@code consumer.error} lifecycle events through the same
+ * configured {@link EventSink} that data events flow through. {@link #markProducerRegistered}
+ * records each producer-id seen by the registrar so a follow-on shutdown path (D47.4c, Phase 4
+ * of prompt 09.07.1.1) can fan out matching {@code producer.suspended} events.
  */
 public final class OndeRuntime {
 
@@ -50,6 +67,26 @@ public final class OndeRuntime {
     private final EventSink sink;
     private final OndeMetrics metrics;
     private final ProducerInvoker producerInvoker;
+
+    /**
+     * D47.1c — set of producer-ids that have been emitted as {@code producer.registered}. Used by
+     * the future {@link #shutdown()} (D47.4c, landing in Phase 4 of prompt 09.07.1.1) to fan
+     * out matching {@code producer.suspended} events. {@link LinkedHashSet} preserves
+     * registration order so shutdown emission is deterministic.
+     */
+    private final Set<String> registeredProducerIds =
+            Collections.synchronizedSet(new LinkedHashSet<>());
+
+    /**
+     * D47.4c (forward declaration) — schema_hash for the {@link LifecycleEvent} envelope,
+     * computed once at construction. The envelope is the canonical wrapper for
+     * {@code ProducerSuspended} (and the other non-D47-introduced lifecycle types) per the
+     * {@code lifecycle_event.proto} oneof contract. Computed eagerly here so the future
+     * shutdown path doesn't pay a per-call descriptor lookup; harmless as a no-op for the
+     * Phase-2 emission paths that use the D47-introduced flat schema-hashes
+     * ({@code PRODUCER_REGISTERED}, {@code CONSUMER_ERROR}).
+     */
+    private final byte[] lifecycleEnvelopeSchemaHash;
 
     private OndeRuntime(Builder b) {
         this.headStore = Objects.requireNonNull(b.headStore, "headStore");
@@ -72,6 +109,8 @@ public final class OndeRuntime {
                         clock,
                         sink,
                         metrics);
+        this.lifecycleEnvelopeSchemaHash =
+                schemaHashOf(LifecycleEvent.getDescriptor().toProto().toByteArray());
     }
 
     /**
@@ -81,6 +120,84 @@ public final class OndeRuntime {
     public OndeEvent invokeProducer(
             String producerId, int shardId, byte[] schemaHash, byte[] payload) throws Exception {
         return producerInvoker.invoke(producerId, shardId, schemaHash, payload);
+    }
+
+    /**
+     * D47.1c / D47.2c — emit a lifecycle event ({@code producer.registered} or
+     * {@code consumer.error}) through the configured {@link EventSink}.
+     *
+     * <p>The runtime builds + signs an {@link OndeEvent} with the given {@code schemaHash} and
+     * {@code payload}, then hands it to the sink. The event's {@code parentHash} is
+     * {@link EventHash#GENESIS} — v0.1.0 emission is observed at the sink, not chained against
+     * the producer's data head; a real lifecycle-chain implementation belongs post-v0.1.0
+     * alongside a dedicated lifecycle {@code ChainHeadStore}. The event is signed with the
+     * runtime's signer using the producer's key fingerprint so verifiers see the same envelope
+     * shape they see for data events.
+     *
+     * @param schemaHash 32-byte schema-hash from {@code LifecycleSchemaHashes} (e.g.,
+     *     {@code PRODUCER_REGISTERED}, {@code CONSUMER_ERROR}, or the envelope schema-hash for
+     *     {@code ProducerSuspended})
+     * @param payload codec-encoded lifecycle payload bytes
+     * @return the signed lifecycle {@link OndeEvent} that the sink received
+     * @throws Exception if signing or the sink throws
+     */
+    public OndeEvent emitLifecycle(byte[] schemaHash, byte[] payload) throws Exception {
+        Objects.requireNonNull(schemaHash, "schemaHash");
+        Objects.requireNonNull(payload, "payload");
+        if (schemaHash.length != EventHash.LENGTH) {
+            throw new IllegalArgumentException(
+                    "schemaHash must be " + EventHash.LENGTH + " bytes, got " + schemaHash.length);
+        }
+        long hlc = clock.now();
+        byte[] preimage =
+                HashComputer.preimage(
+                        EventHash.GENESIS,
+                        hlc,
+                        schemaHash,
+                        producerKeyFingerprint,
+                        payload,
+                        java.util.List.of());
+        EventHash newHash =
+                HashComputer.computeHash(
+                        EventHash.GENESIS,
+                        hlc,
+                        schemaHash,
+                        producerKeyFingerprint,
+                        payload,
+                        java.util.List.of());
+        byte[] signature = signer.sign(preimage);
+        OndeEvent event =
+                new OndeEvent(
+                        newHash,
+                        EventHash.GENESIS,
+                        hlc,
+                        schemaHash,
+                        producerKeyFingerprint,
+                        payload,
+                        signature,
+                        java.util.List.of());
+        sink.accept(event);
+        return event;
+    }
+
+    /**
+     * D47.1c — record that a producer-id has been emitted as {@code producer.registered}. The
+     * registrar calls this from inside its idempotent {@code register(...)} path after the
+     * runtime's {@link #emitLifecycle(byte[], byte[])} returns, so {@link #shutdown()} can fan
+     * out matching {@code producer.suspended} events. Returns {@code true} the first time a
+     * producer-id is recorded and {@code false} on subsequent calls — callers can use the return
+     * value to drive idempotent emission decisions.
+     */
+    public boolean markProducerRegistered(String producerId) {
+        Objects.requireNonNull(producerId, "producerId");
+        return registeredProducerIds.add(producerId);
+    }
+
+    /** Snapshot of every producer-id recorded via {@link #markProducerRegistered}. */
+    public Set<String> registeredProducerIds() {
+        synchronized (registeredProducerIds) {
+            return Set.copyOf(registeredProducerIds);
+        }
     }
 
     public ChainHeadStore chainHeadStore() {
@@ -111,9 +228,31 @@ public final class OndeRuntime {
         return sink;
     }
 
+    /** Test-visible — schema-hash for the {@link LifecycleEvent} envelope. */
+    public byte[] lifecycleEnvelopeSchemaHash() {
+        return lifecycleEnvelopeSchemaHash.clone();
+    }
+
+    private static byte[] schemaHashOf(byte[] descriptorBytes) {
+        try {
+            MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+            return sha256.digest(descriptorBytes);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
     public static Builder builder() {
         return new Builder();
     }
+
+    /**
+     * Suppressed-unused import marker for {@link LifecycleEventProto} (used via {@link
+     * LifecycleEvent}'s outer class chain, kept explicit so static-analysis tools don't strip
+     * the import that documents the proto package the envelope lives in).
+     */
+    @SuppressWarnings("unused")
+    private static final Class<?> LIFECYCLE_PROTO_DOC = LifecycleEventProto.class;
 
     /** Builder for {@link OndeRuntime}. All fields except clock and metrics are required. */
     public static final class Builder {
