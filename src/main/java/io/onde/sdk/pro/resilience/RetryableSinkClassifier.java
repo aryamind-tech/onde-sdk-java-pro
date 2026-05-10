@@ -18,10 +18,7 @@ import java.util.concurrent.TimeoutException;
 
 /**
  * Classifies exceptions raised by a remote {@link io.onde.sdk.pro.runtime.EventSink} into
- * <em>retryable</em> and <em>fatal</em> buckets (D54.5 / D54.8, prompt 09.07.3). Mirrors the
- * witness-side {@code io.onde.witness.core.resilience.RetryableClassifier} for cross-repo
- * consistency, with one deliberate divergence: the SDK classifier defaults to <strong>don't
- * retry</strong> on unknown exception classes, whereas the witness classifier defaults to retry.
+ * <em>retryable</em> and <em>fatal</em> buckets (D54.5 / D54.8, prompt 09.07.3).
  *
  * <h2>Retryable bucket</h2>
  *
@@ -48,12 +45,27 @@ import java.util.concurrent.TimeoutException;
  *   <li>HTTP 4xx (other than 429).
  * </ul>
  *
- * <h2>Default for unknown exceptions</h2>
+ * <h2>Conservative default for unknown exception classes</h2>
  *
- * <p>Unknown exception classes default to <strong>not retryable</strong>. Rationale: the SDK runs
- * embedded in a customer application; an unknown exception class is more likely to be a customer
- * bug or a contract violation than a transient network blip. Silent retry on unclassified
- * exceptions would amplify bugs without aiding recovery.
+ * <p>This SDK classifier returns <strong>{@code false} (not retryable)</strong> for any exception
+ * class it cannot positively identify as transient. This <strong>diverges</strong> from the
+ * Witness-side {@code io.onde.witness.core.resilience.RetryableClassifier}, which retries unknown
+ * exceptions on the assumption that an adapter producing unrecognised errors is more likely flaky
+ * than fundamentally broken (09.05 D54.4).
+ *
+ * <p>The SDK divergence is <strong>intentional</strong>. SDK consumers are customer application
+ * code that typically wraps remote sinks where a non-retryable error class — for example, a
+ * serialisation mismatch, a permission denial, or a contract violation — should fail fast rather
+ * than trigger retry storms that hide the underlying issue. An embedded SDK that silently retries
+ * on unrecognised exceptions amplifies caller bugs across the network without aiding recovery.
+ *
+ * <p>If a customer reports a retry behaviour that surprises them, the most likely diagnosis is a
+ * sink throwing a custom exception class that the classifier doesn't recognise. The classifier's
+ * conservative default surfaces the issue immediately rather than masking it with retries.
+ *
+ * <p>Customers who want retry-on-unknown semantics for their specific sink implementation can
+ * supply their own predicate to {@link io.onde.sdk.pro.resilience.ResilientEventSink} via the
+ * builder's classifier override, rather than depending on this default.
  */
 public final class RetryableSinkClassifier {
 
