@@ -49,11 +49,31 @@ import org.rocksdb.RocksIterator;
  * opened together. We open both, expose only the aggregation-partial CF for I/O, and close both
  * cleanly on {@link #close()}.
  *
- * <h2>Encoding</h2>
+ * <h2>Two codecs, one source of truth (post-09.07.1.3, F-18 closure)</h2>
  *
- * <p>Values are encoded with a tiny self-described binary format (version byte, UTF-counted
- * strings, length-prefixed event bodies). Event bodies are produced by {@link OndeEventCodec} so
- * the encoded form matches what the rest of the runtime emits — no parallel codec to maintain.
+ * <p>The on-disk checkpoint format here is INTENTIONALLY DIFFERENT from the on-chain {@code
+ * aggregation.partial} lifecycle event format:
+ *
+ * <ul>
+ *   <li><b>Internal codec ({@link OndeEventCodec}-based, this class).</b> Versioned binary format
+ *       (version byte, UTF-counted strings, length-prefixed full {@link
+ *       io.onde.protocol.event.OndeEvent} bodies via {@link OndeEventCodec}). Backward-compat
+ *       sensitive — format version 1, MUST NOT change without a migration path. Optimised for
+ *       in-process recovery: a restart replays this directly to reconstruct {@link PartialState}.
+ *   <li><b>On-chain codec ({@link io.onde.protocol.lifecycle.AggregationPartialCodec}, used by
+ *       {@link DefaultPartialAggregationEmitter}).</b> Public {@code AggregationPartial} proto
+ *       (D44.5). Fired ONCE per checkpoint, AFTER the {@link #put(PartialState)} above returns
+ *       (D44.8). The proto's {@code partial_state} field carries the same internal-codec bytes
+ *       this class produces (via {@link #encodeForTest(PartialState)}) so a verifier reading the
+ *       lifecycle event reconstructs the same {@link PartialState} the producer checkpointed —
+ *       one source of truth, two transport layers.
+ * </ul>
+ *
+ * <p>Lifecycle emission failures NEVER block checkpoint persistence (D44.8: emit is observation,
+ * checkpoint is durability). Replay re-emission is byte-identical to the original on the {@code
+ * AggregationPartial} proto payload (D44.9), powered by {@link PartialState#foldedInputHashes()}
+ * supplying a deterministic {@code received_hash} on the {@link
+ * AggregationProducerProcessor#recover()} path.
  */
 public final class PartialAggregationStore implements AutoCloseable {
 
