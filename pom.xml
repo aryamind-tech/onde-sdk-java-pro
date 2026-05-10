@@ -67,6 +67,19 @@
         <rocksdbjni.version>8.11.4</rocksdbjni.version>
         <junit.version>5.11.3</junit.version>
         <assertj.version>3.26.3</assertj.version>
+        <!--
+          Resilience4j: retry / circuit-breaker / time-limiter primitives
+          for the customer-opt-in `ResilientEventSink` decorator
+          (D54.5/D54.7/D54.8/D54.9, prompt 09.07.3). Versions track the
+          witness-side BOM (resilience4j-bom 2.2.0) for cross-repo
+          consistency.
+        -->
+        <resilience4j.version>2.2.0</resilience4j.version>
+        <!--
+          Mockito: unit tests for the resilience decorator (mock EventSink
+          + mock ScheduledExecutorService). Witness-aligned version.
+        -->
+        <mockito.version>5.14.2</mockito.version>
 
         <maven-compiler-plugin.version>3.13.0</maven-compiler-plugin.version>
         <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
@@ -118,6 +131,30 @@
             <version>${rocksdbjni.version}</version>
         </dependency>
 
+        <!--
+          Resilience4j primitives (D54.5/D54.7, prompt 09.07.3). Optional
+          at the customer wiring level — only consumed by callers that
+          decorate an EventSink with ResilientEventSink. The kit ships in
+          the main jar so the customer does not have to chase a separate
+          coordinate; runtime cost when unused is one extra class loader
+          entry per kit class.
+        -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-retry</artifactId>
+            <version>${resilience4j.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-circuitbreaker</artifactId>
+            <version>${resilience4j.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-timelimiter</artifactId>
+            <version>${resilience4j.version}</version>
+        </dependency>
+
         <!-- Test scope -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -135,6 +172,18 @@
             <groupId>ma.aryamind.onde</groupId>
             <artifactId>onde-verify</artifactId>
             <version>${onde-verify.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-core</artifactId>
+            <version>${mockito.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-junit-jupiter</artifactId>
+            <version>${mockito.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

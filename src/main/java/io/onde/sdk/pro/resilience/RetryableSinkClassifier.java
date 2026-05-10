@@ -1,0 +1,171 @@
+/*
+ * Copyright (c) 2026 Aryamind SARL. All rights reserved.
+ *
+ * This file is part of Onde commercial software.
+ * Use is governed by the proprietary license at the repository root
+ * (see LICENSE file). Commercial license terms apply.
+ *
+ * Unauthorized copying, distribution, modification, or use of this
+ * file, via any medium, is strictly prohibited.
+ */
+package io.onde.sdk.pro.resilience;
+
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketException;
+import java.nio.channels.ClosedChannelException;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * Classifies exceptions raised by a remote {@link io.onde.sdk.pro.runtime.EventSink} into
+ * <em>retryable</em> and <em>fatal</em> buckets (D54.5 / D54.8, prompt 09.07.3). Mirrors the
+ * witness-side {@code io.onde.witness.core.resilience.RetryableClassifier} for cross-repo
+ * consistency, with one deliberate divergence: the SDK classifier defaults to <strong>don't
+ * retry</strong> on unknown exception classes, whereas the witness classifier defaults to retry.
+ *
+ * <h2>Retryable bucket</h2>
+ *
+ * <ul>
+ *   <li>{@link TimeoutException}, {@link InterruptedIOException}, {@link SocketException}, {@link
+ *       ClosedChannelException} — transient I/O failures.
+ *   <li>Any class whose simple name ends with {@code RetryableException} (covers AWS / GCP SDK
+ *       conventions reflectively without compile-time dependencies).
+ *   <li>gRPC {@code StatusRuntimeException} / {@code StatusException} with a {@code Code} of {@code
+ *       UNAVAILABLE}, {@code DEADLINE_EXCEEDED}, or {@code RESOURCE_EXHAUSTED}. Detected
+ *       reflectively (no compile-time dependency on {@code io.grpc}); the heuristic walks the cause
+ *       chain looking for a {@code getStatus().getCode().name()} string in the retryable set.
+ *   <li>Exceptions exposing a {@code statusCode()} method that returns 429 or any 5xx (HTTP / REST
+ *       seam compatibility).
+ * </ul>
+ *
+ * <h2>Fatal bucket</h2>
+ *
+ * <ul>
+ *   <li>{@link IllegalArgumentException}, {@link NullPointerException} — programmer errors.
+ *   <li>gRPC codes {@code INVALID_ARGUMENT}, {@code FAILED_PRECONDITION}, {@code PERMISSION_DENIED},
+ *       {@code UNAUTHENTICATED}, {@code NOT_FOUND}, {@code ALREADY_EXISTS}, {@code OUT_OF_RANGE}.
+ *       Retrying these amplifies bad input.
+ *   <li>HTTP 4xx (other than 429).
+ * </ul>
+ *
+ * <h2>Default for unknown exceptions</h2>
+ *
+ * <p>Unknown exception classes default to <strong>not retryable</strong>. Rationale: the SDK runs
+ * embedded in a customer application; an unknown exception class is more likely to be a customer
+ * bug or a contract violation than a transient network blip. Silent retry on unclassified
+ * exceptions would amplify bugs without aiding recovery.
+ */
+public final class RetryableSinkClassifier {
+
+    private RetryableSinkClassifier() {}
+
+    /** True iff {@code throwable} (or anything in its cause chain) is plausibly retryable. */
+    public static boolean isRetryable(Throwable throwable) {
+        if (throwable == null) {
+            return false;
+        }
+        Throwable cursor = throwable;
+        for (int i = 0; i < 16 && cursor != null; i++) {
+            if (isFatalShape(cursor)) {
+                return false;
+            }
+            if (isRetryableShape(cursor)) {
+                return true;
+            }
+            cursor = cursor.getCause() == cursor ? null : cursor.getCause();
+        }
+        // SDK-side conservative default: do NOT retry unknown exception classes.
+        // Embedded SDK context — unknown failures are more likely caller bugs than transients.
+        return false;
+    }
+
+    private static boolean isRetryableShape(Throwable t) {
+        if (t instanceof TimeoutException
+                || t instanceof InterruptedIOException
+                || t instanceof SocketException
+                || t instanceof ClosedChannelException) {
+            return true;
+        }
+        String cls = t.getClass().getName();
+        if (cls.endsWith("RetryableException")) {
+            return true;
+        }
+        String grpcCode = readGrpcCode(t);
+        if (grpcCode != null) {
+            return switch (grpcCode) {
+                case "UNAVAILABLE", "DEADLINE_EXCEEDED", "RESOURCE_EXHAUSTED" -> true;
+                default -> false;
+            };
+        }
+        Integer status = readStatusCode(t);
+        if (status != null) {
+            return status == 429 || (status >= 500 && status <= 599);
+        }
+        // Generic IOException without status — possibly transient (network glitch). Retry.
+        return t instanceof IOException;
+    }
+
+    private static boolean isFatalShape(Throwable t) {
+        if (t instanceof IllegalArgumentException || t instanceof NullPointerException) {
+            return true;
+        }
+        String grpcCode = readGrpcCode(t);
+        if (grpcCode != null) {
+            return switch (grpcCode) {
+                case "INVALID_ARGUMENT",
+                        "FAILED_PRECONDITION",
+                        "PERMISSION_DENIED",
+                        "UNAUTHENTICATED",
+                        "NOT_FOUND",
+                        "ALREADY_EXISTS",
+                        "OUT_OF_RANGE" -> true;
+                default -> false;
+            };
+        }
+        Integer status = readStatusCode(t);
+        if (status != null) {
+            return status >= 400 && status < 500 && status != 429;
+        }
+        return false;
+    }
+
+    /**
+     * Reflectively read a gRPC {@code Status.Code} name from {@code t} (typically a {@code
+     * io.grpc.StatusRuntimeException}). Returns {@code null} if the throwable does not expose a
+     * gRPC-shaped {@code getStatus().getCode().name()} chain.
+     */
+    private static String readGrpcCode(Throwable t) {
+        try {
+            var statusM = t.getClass().getMethod("getStatus");
+            Object status = statusM.invoke(t);
+            if (status == null) {
+                return null;
+            }
+            var codeM = status.getClass().getMethod("getCode");
+            Object code = codeM.invoke(status);
+            if (code == null) {
+                return null;
+            }
+            return ((Enum<?>) code).name();
+        } catch (ReflectiveOperationException | ClassCastException ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Reflectively read an HTTP {@code statusCode()} from {@code t} (AWS / generic HTTP SDK shape).
+     * Returns {@code null} if the throwable does not expose a {@code statusCode()} method.
+     */
+    private static Integer readStatusCode(Throwable t) {
+        try {
+            var m = t.getClass().getMethod("statusCode");
+            Object v = m.invoke(t);
+            if (v instanceof Integer i) {
+                return i;
+            }
+        } catch (ReflectiveOperationException ignored) {
+            // No statusCode() — fall through.
+        }
+        return null;
+    }
+}
