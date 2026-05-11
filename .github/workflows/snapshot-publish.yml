@@ -4,7 +4,10 @@ name: snapshot-publish
 # main. Downstream repos consume via their <repositories> entry pointing at
 # https://maven.pkg.github.com/aryamind-tech/onde-sdk-java-pro.
 #
-# Auth: GITHUB_TOKEN (auto-provisioned, packages:write).
+# Auth (two-token pattern):
+#   - GITHUB_TOKEN_WRITE = secrets.GITHUB_TOKEN (own-repo deploy)
+#   - GITHUB_TOKEN_READ  = secrets.ONDE_PACKAGES_PAT (read sibling repos:
+#                          onde-protocol / onde-verify / onde-sdk-java)
 
 on:
   push:
@@ -30,15 +33,15 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          server-id: github-packages
-          server-username: GITHUB_ACTOR
-          server-password: GITHUB_TOKEN
+          # No server-id: settings.xml ships per-id entries (one per
+          # repository.id in pom.xml + github-packages for deploy).
 
       - name: Deploy snapshot
         env:
           GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN_WRITE: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN_READ: ${{ secrets.ONDE_PACKAGES_PAT }}
         run: |
-          mvn -B -ntp -DskipTests \
+          mvn -B -ntp -s settings.xml -DskipTests \
             -DaltSnapshotDeploymentRepository=github-packages::https://maven.pkg.github.com/aryamind-tech/onde-sdk-java-pro \
             deploy
