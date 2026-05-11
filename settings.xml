@@ -44,5 +44,10 @@
       <username>${env.GITHUB_ACTOR}</username>
       <password>${env.GITHUB_TOKEN_READ}</password>
     </server>
+    <server>
+      <id>github-onde-store</id>
+      <username>${env.GITHUB_ACTOR}</username>
+      <password>${env.GITHUB_TOKEN_READ}</password>
+    </server>
   </servers>
 </settings>

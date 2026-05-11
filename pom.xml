@@ -109,6 +109,18 @@
             <snapshots><enabled>true</enabled></snapshots>
             <releases><enabled>true</enabled></releases>
         </repository>
+        <!--
+          store-server lives in the aryamind-tech/onde-store repo. Pro
+          depends on it (see <dependency><artifactId>store-server</artifactId>
+          below); so the consuming workflow must be able to resolve from
+          the onde-store GitHub Packages endpoint too.
+        -->
+        <repository>
+            <id>github-onde-store</id>
+            <url>https://maven.pkg.github.com/aryamind-tech/onde-store</url>
+            <snapshots><enabled>true</enabled></snapshots>
+            <releases><enabled>true</enabled></releases>
+        </repository>
     </repositories>
 
     <dependencies>
