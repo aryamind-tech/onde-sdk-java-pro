@@ -19,8 +19,8 @@ lived in `onde-sdk-java`:
 - `io.onde.sdk.pro.consumer` — `ReorderBuffer` (TTL-bound, lifecycle-aware causal reorder buffer,
   I6) and `CausalTimeoutException`
 - `io.onde.sdk.pro.lifecycle` — `LifecycleApi` / `LifecycleApiImpl` (T14, prompt 03.04)
-- `io.onde.sdk.pro.producer` — `EventProducer` (fluent producer wrapping the BUSL
-  `ProducerContext`, T33 + prompt 03.01)
+- `io.onde.sdk.pro.producer` — `EventProducer` (fluent producer wrapping the proprietary
+  `ProducerContext` from `onde-store`, T33 + prompt 03.01)
 - `io.onde.sdk.pro.aggregation` — `AggregationProducerProcessor` and friends (T11/T12 aggregation
   runtime, RocksDB-backed partial-state store)
 - `io.onde.sdk.pro.runtime` — `OndeRuntime` + `ProducerInvoker` + `OndeMetrics` +
@@ -118,8 +118,9 @@ are implemented today**. Each is filled in post-MVP when a paying customer drive
 ## Layering with onde-sdk-java-core
 
 Pro **composes with** the public `io.onde.sdk.EventSigner` (Apache 2.0, in
-`onde-sdk-java-core` — moved out of BUSL by prompt 07.06.2 on 2026-05-08); it does not duplicate
-the signing primitive. When the post-MVP advanced signers land in this repo, the layering is:
+`onde-sdk-java-core` — moved out of the proprietary tier by prompt 07.06.2 on 2026-05-08);
+it does not duplicate the signing primitive. When the post-MVP advanced signers land in
+this repo, the layering is:
 
 - `io.onde.sdk.EventSigner` (core) — single-shot ECDSA-P256 signature over a preimage.
 - `io.onde.sdk.pro.*` (here) — operational sophistication: batching producers with backpressure,
@@ -138,7 +139,7 @@ mvn clean verify
 ```
 
 Requires JDK 21 and Maven 3.9+, plus a local install of the sibling Apache 2.0
-modules (`onde-protocol`, `onde-sdk-java-core`, `onde-verify`) and the BUSL
+modules (`onde-protocol`, `onde-sdk-java-core`, `onde-verify`) and the proprietary
 `store-server` from `onde-store` — `EventProducer` wraps `ProducerContext` (D20
 carry-over).
 
