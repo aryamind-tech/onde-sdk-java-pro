@@ -148,9 +148,25 @@ public final class EventProducer {
         private byte[] idempotencyToken;
         private List<EventHash> intendedAfter;
         private boolean intendedAfterExplicit;
+        private String eventType = "";
 
         private WriteRequestBuilder(EventProducer producer) {
             this.producer = producer;
+        }
+
+        /**
+         * Tag this write with an out-of-envelope domain identifier (e.g. {@code
+         * "payment.processed"}) that the F-STORE-QUERY-1 query index uses to support {@code
+         * QueryByEventType}. Empty string (the default) preserves byte-identical behaviour with
+         * the no-eventType code path.
+         *
+         * <p>Recommended convention: lowercase dotted-segment identifiers, e.g. {@code
+         * "domain.action"}; the SDK does not enforce a format because the index treats the
+         * string as opaque UTF-8 bytes.
+         */
+        public WriteRequestBuilder eventType(String eventType) {
+            this.eventType = Objects.requireNonNull(eventType, "eventType");
+            return this;
         }
 
         /**
@@ -235,7 +251,12 @@ public final class EventProducer {
             if (contentRef != null) {
                 result = producer.context.writeRefEvent(contentRef, idempotencyToken, resolved);
             } else {
-                result = producer.context.writeEvent(payload, idempotencyToken, resolved);
+                // F-STORE-QUERY-1 wiring (item 1): route through the 4-arg writeEvent so
+                // eventType lands in cf_type_time. Empty string (the default) preserves
+                // byte-identical behaviour with the legacy 3-arg overload.
+                result =
+                        producer.context.writeEvent(
+                                payload, eventType, idempotencyToken, resolved);
             }
             if (result instanceof WriteResult.Written written) {
                 return written.event();
