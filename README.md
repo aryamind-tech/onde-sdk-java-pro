@@ -1,11 +1,12 @@
 # onde-sdk-java-pro
 
-**Status:** placeholder — post-MVP.
+**Status:** experimental — production features ship customer-driven post-MVP; the annotation
+runtime, fluent producer surface (`EventProducer` / `WriteRequestBuilder`), and consumer
+dispatcher are **production-stable** and exercised by the shipped Spring Boot starter.
 
 Proprietary commercial extensions to the Apache 2.0 [`onde-sdk-java-core`](https://github.com/onde-io/onde-sdk-java).
-This repository ships **only as a scaffold at MVP**; production-grade features are filled in
-post-MVP when a paying customer drives the requirement. Do **not** publish this artifact to
-Maven Central or any public distribution channel — see `LICENSE` for terms.
+Do **not** publish this artifact to Maven Central or any public distribution channel — see
+`LICENSE` for terms.
 
 ## What's in here today
 
