@@ -742,6 +742,51 @@ public final class CaffeineReorderBuffer implements ReorderBuffer {
             return this;
         }
 
+        /**
+         * F-STORE-QUERY-ERGONOMICS item 14 — wire all three drop sinks (failureSink, auditSink,
+         * decommissionedSink) to additionally emit a {@code consumer.error} lifecycle event via
+         * the supplied {@link io.onde.sdk.pro.runtime.OndeRuntime}. Without this method the
+         * default sinks log only, and dropped events are silently lost from the audit trail
+         * (D44.2 anti-pattern). With this method the lifecycle event carries the dropped event's
+         * hash, a synthetic exception class describing the drop reason, and the failed-at HLC —
+         * production deployments wiring the auto-config get this for free.
+         *
+         * <p>This method can be called before or after individual {@code failureSink}/
+         * {@code auditSink}/{@code decommissionedSink} setters; the lifecycle wiring composes
+         * over any explicit sinks (logs first, then emits) — the explicit sink runs first, then
+         * the lifecycle emission. Customisable in production via the auto-config.
+         */
+        public Builder consumerErrorEmitter(
+                io.onde.sdk.pro.runtime.OndeRuntime runtime, String consumerId) {
+            Objects.requireNonNull(runtime, "runtime");
+            Objects.requireNonNull(consumerId, "consumerId");
+            Consumer<CausalTimeoutException> existingFailure = this.failureSink;
+            Consumer<TimedOutEvent> existingAudit = this.auditSink;
+            Consumer<DecommissionedDependency> existingDecommissioned = this.decommissionedSink;
+            this.failureSink =
+                    ex -> {
+                        if (existingFailure != null) {
+                            existingFailure.accept(ex);
+                        }
+                        emitConsumerErrorFromTimeout(runtime, consumerId, ex);
+                    };
+            this.auditSink =
+                    timed -> {
+                        if (existingAudit != null) {
+                            existingAudit.accept(timed);
+                        }
+                        emitConsumerErrorFromAudit(runtime, consumerId, timed);
+                    };
+            this.decommissionedSink =
+                    drop -> {
+                        if (existingDecommissioned != null) {
+                            existingDecommissioned.accept(drop);
+                        }
+                        emitConsumerErrorFromDecommissioned(runtime, consumerId, drop);
+                    };
+            return this;
+        }
+
         /** Test hook — supply a deterministic ticker so TTL expiry is reproducible. */
         Builder ticker(Ticker ticker) {
             this.ticker = Objects.requireNonNull(ticker, "ticker");
@@ -756,6 +801,84 @@ public final class CaffeineReorderBuffer implements ReorderBuffer {
 
         public CaffeineReorderBuffer build() {
             return new CaffeineReorderBuffer(this);
+        }
+    }
+
+    /**
+     * Helper for {@link Builder#consumerErrorEmitter}: emit a {@code consumer.error} lifecycle
+     * event for a {@link CausalTimeoutException} drop. Best-effort — exceptions during the
+     * lifecycle emit are logged but do not propagate, so a misconfigured EventSink cannot
+     * break the underlying drop path.
+     */
+    static void emitConsumerErrorFromTimeout(
+            io.onde.sdk.pro.runtime.OndeRuntime runtime,
+            String consumerId,
+            CausalTimeoutException ex) {
+        try {
+            byte[] failingHash = ex.event().hash().toByteArray();
+            String exceptionClass = ex.getClass().getName();
+            String exceptionMessage = ex.getMessage() == null ? "" : ex.getMessage();
+            long failedAtHlc = runtime.clock().now();
+            byte[] payload =
+                    io.onde.protocol.lifecycle.RuntimeLifecycleCodec.encodeError(
+                            consumerId, failingHash, exceptionClass, exceptionMessage, failedAtHlc);
+            runtime.emitLifecycle(
+                    io.onde.protocol.lifecycle.LifecycleSchemaHashes.CONSUMER_ERROR, payload);
+        } catch (Throwable t) {
+            LOG.log(
+                    Level.WARNING,
+                    t,
+                    () -> "reorder buffer consumer.error emit failed (timeout path)");
+        }
+    }
+
+    static void emitConsumerErrorFromAudit(
+            io.onde.sdk.pro.runtime.OndeRuntime runtime,
+            String consumerId,
+            TimedOutEvent timed) {
+        try {
+            byte[] failingHash = timed.event().hash().toByteArray();
+            String exceptionClass = "io.onde.sdk.pro.consumer.ReorderBufferAudit";
+            String exceptionMessage =
+                    "audit-drop: ttl elapsed without predecessor delivery; missing="
+                            + timed.missingDependencies().size();
+            long failedAtHlc = runtime.clock().now();
+            byte[] payload =
+                    io.onde.protocol.lifecycle.RuntimeLifecycleCodec.encodeError(
+                            consumerId, failingHash, exceptionClass, exceptionMessage, failedAtHlc);
+            runtime.emitLifecycle(
+                    io.onde.protocol.lifecycle.LifecycleSchemaHashes.CONSUMER_ERROR, payload);
+        } catch (Throwable t) {
+            LOG.log(
+                    Level.WARNING,
+                    t,
+                    () -> "reorder buffer consumer.error emit failed (audit path)");
+        }
+    }
+
+    static void emitConsumerErrorFromDecommissioned(
+            io.onde.sdk.pro.runtime.OndeRuntime runtime,
+            String consumerId,
+            DecommissionedDependency drop) {
+        try {
+            byte[] failingHash = drop.event().hash().toByteArray();
+            String exceptionClass = "io.onde.sdk.pro.consumer.ReorderBufferDecommissioned";
+            String exceptionMessage =
+                    "decommissioned-drop: producer="
+                            + drop.decommissionedProducerId()
+                            + " missing="
+                            + drop.missingDependencies().size();
+            long failedAtHlc = runtime.clock().now();
+            byte[] payload =
+                    io.onde.protocol.lifecycle.RuntimeLifecycleCodec.encodeError(
+                            consumerId, failingHash, exceptionClass, exceptionMessage, failedAtHlc);
+            runtime.emitLifecycle(
+                    io.onde.protocol.lifecycle.LifecycleSchemaHashes.CONSUMER_ERROR, payload);
+        } catch (Throwable t) {
+            LOG.log(
+                    Level.WARNING,
+                    t,
+                    () -> "reorder buffer consumer.error emit failed (decommissioned path)");
         }
     }
 
