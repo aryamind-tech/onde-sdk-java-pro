@@ -87,6 +87,19 @@ public final class ConsumerDispatcher {
      */
     private final AtomicBoolean halted = new AtomicBoolean(false);
 
+    /**
+     * F-STORE-QUERY-ERGONOMICS item 6 — optional executor to offload handler invocation. Null
+     * (the default) keeps the historical caller-thread semantics; non-null routes
+     * {@link #deliverGuarded} through {@link java.util.concurrent.Executor#execute}, typically
+     * a virtual-thread executor wired by the Spring auto-config.
+     *
+     * <p>The handler invocation is still synchronous from the executor's perspective; what
+     * changes is which thread runs it. CHAIN-mode semantics (in-order delivery) are preserved
+     * because {@link #onEvent} dispatches sequentially — the executor decision is per-event,
+     * not concurrent.
+     */
+    private final java.util.concurrent.Executor handlerExecutor;
+
     private ConsumerDispatcher(
             Ordering ordering,
             Consumer<OndeEvent> handler,
@@ -95,6 +108,26 @@ public final class ConsumerDispatcher {
             String consumerId,
             String producerId,
             BiConsumer<OndeEvent, Throwable> errorReporter) {
+        this(
+                ordering,
+                handler,
+                buffer,
+                checkpointer,
+                consumerId,
+                producerId,
+                errorReporter,
+                /* handlerExecutor */ null);
+    }
+
+    private ConsumerDispatcher(
+            Ordering ordering,
+            Consumer<OndeEvent> handler,
+            ReorderBuffer buffer,
+            ConsumerCheckpointer checkpointer,
+            String consumerId,
+            String producerId,
+            BiConsumer<OndeEvent, Throwable> errorReporter,
+            java.util.concurrent.Executor handlerExecutor) {
         this.ordering = ordering;
         this.handler = handler;
         this.buffer = buffer;
@@ -102,6 +135,7 @@ public final class ConsumerDispatcher {
         this.consumerId = consumerId;
         this.producerId = producerId;
         this.errorReporter = errorReporter;
+        this.handlerExecutor = handlerExecutor;
     }
 
     /** Build a CHAIN-mode dispatcher — no buffer, direct delivery in arrival order. */
@@ -145,7 +179,36 @@ public final class ConsumerDispatcher {
     public ConsumerDispatcher withErrorReporter(BiConsumer<OndeEvent, Throwable> reporter) {
         Objects.requireNonNull(reporter, "reporter");
         return new ConsumerDispatcher(
-                ordering, handler, buffer, checkpointer, consumerId, producerId, reporter);
+                ordering,
+                handler,
+                buffer,
+                checkpointer,
+                consumerId,
+                producerId,
+                reporter,
+                handlerExecutor);
+    }
+
+    /**
+     * F-STORE-QUERY-ERGONOMICS item 6 — return a copy of this dispatcher whose handler
+     * invocations run on {@code executor}. Pass a virtual-thread executor (Java 21 Loom) for
+     * blocking handlers without consuming carrier threads. Pass {@code null} to revert to the
+     * historical caller-thread behaviour.
+     *
+     * <p>Single-threaded delivery is preserved per the dispatcher's contract — events still
+     * arrive sequentially via {@link #onEvent}; the executor decision is per-event, not
+     * concurrent.
+     */
+    public ConsumerDispatcher withExecutor(java.util.concurrent.Executor executor) {
+        return new ConsumerDispatcher(
+                ordering,
+                handler,
+                buffer,
+                checkpointer,
+                consumerId,
+                producerId,
+                errorReporter,
+                executor);
     }
 
     /** Ordering mode this dispatcher was configured with. */
@@ -167,13 +230,25 @@ public final class ConsumerDispatcher {
         if (halted.get()) {
             return;
         }
-        switch (ordering) {
-            case CHAIN -> deliverGuarded(event);
-            case CAUSAL -> deliverCausal(event);
-            case AGGREGATION ->
-                    throw new IllegalStateException(
-                            "AGGREGATION ordering is handled by AggregationProducerProcessor,"
-                                    + " not ConsumerDispatcher");
+        Runnable dispatch =
+                () -> {
+                    switch (ordering) {
+                        case CHAIN -> deliverGuarded(event);
+                        case CAUSAL -> deliverCausal(event);
+                        case AGGREGATION ->
+                                throw new IllegalStateException(
+                                        "AGGREGATION ordering is handled by"
+                                                + " AggregationProducerProcessor, not"
+                                                + " ConsumerDispatcher");
+                    }
+                };
+        if (handlerExecutor == null) {
+            dispatch.run();
+        } else {
+            // F-STORE-QUERY-ERGONOMICS item 6 — offload to the configured executor (typically a
+            // virtual-thread executor). The dispatcher remains per-event sequential because
+            // onEvent is called by the upstream producer in arrival order.
+            handlerExecutor.execute(dispatch);
         }
     }
 
