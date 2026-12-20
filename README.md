@@ -1,3 +1,8 @@
+> ⚠️ **DECOMMISSIONED 2026-05-15.** Onde was retired as a product line; its
+> architectural ideas and byte-identity cross-implementation harness were
+> carried forward into [CarveTrace](https://github.com/aryamind-tech/carvetrace).
+> This repo is preserved read-only for git-archaeology. No new work.
+
 # onde-sdk-java-pro
 
 **Status:** experimental — production features ship customer-driven post-MVP; the annotation
@@ -145,7 +150,7 @@ modules (`onde-protocol`, `onde-sdk-java-core`, `onde-verify`) and the proprieta
 carry-over).
 
 ```
-# from /home/othman/projects/, in dependency order:
+# from ~/projects/, in dependency order:
 ( cd onde-protocol         && mvn -DskipTests install )
 ( cd onde-store/store-server && mvn -DskipTests install )
 ( cd onde-verify           && mvn -DskipTests install )
